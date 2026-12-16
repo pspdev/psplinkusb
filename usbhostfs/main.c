@@ -819,8 +819,6 @@ int usbAsyncReadWithTimeout(unsigned int chan, unsigned char *data, int len, int
 	int k1;
 	SceUInt *pTimeout = NULL;
 
-	k1 = psplinkSetK1(0);
-
 	if((chan >= MAX_ASYNC_CHANNELS) || (g_async_chan[chan] == NULL))
 	{
 		return -1;
@@ -831,10 +829,15 @@ int usbAsyncReadWithTimeout(unsigned int chan, unsigned char *data, int len, int
 		pTimeout = (SceUInt*) &timeout;
 	}
 
+	k1 = psplinkSetK1(0);
 	ret = sceKernelWaitEventFlag(g_asyncevent, 1 << chan, PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR, NULL, pTimeout);
 	if(ret < 0)
 	{
-		return -1;
+		psplinkSetK1(k1);
+		/* The kernel's error lets a caller that polls with a timeout tell
+		   SCE_KERNEL_ERROR_WAIT_TIMEOUT from a stopped driver, which has
+		   deleted the event flag and so gives another error */
+		return ret;
 	}
 
 	intc = pspSdkDisableInterrupts();
