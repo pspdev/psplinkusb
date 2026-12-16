@@ -85,7 +85,9 @@ int     usbAsyncRead(unsigned int chan, unsigned char *data, int len);
   * @param timeout - The timeout, if < 0 then dont timeout, otherwise number
   * of microseconds
   * 
-  * @return The number of bytes read, < 0 on error
+  * @return The number of bytes read, < 0 on error: SCE_KERNEL_ERROR_WAIT_TIMEOUT
+  * when nothing arrived in time, another kernel error from the wait (such as
+  * when the driver has stopped), or -1 for a channel that is not registered
   */
 int     usbAsyncReadWithTimeout(unsigned int chan, unsigned char *data, int len, int timeout);
 
