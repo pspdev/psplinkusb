@@ -2271,28 +2271,68 @@ void do_bulk(struct BulkCommand *cmd, int readlen)
 	}
 }
 
+/* Handshake attempts that time out before we take the PSP to be in a session */
+#define HANDSHAKE_TRIES 3
+
 int start_hostfs(void)
 {
 	uint32_t data[512/sizeof(uint32_t)];
 	int readlen;
+	int handshake_timeouts = 0;
+	int offer_handshake;
+	time_t waited;
 
 	while(1)
 	{
 		init_hostfs();
 
+		waited = time(NULL);
 		usbhdr = wait_for_device();
+		if(time(NULL) - waited > 1)
+		{
+			/* The PSP was away: count the timeouts of this attach only */
+			handshake_timeouts = 0;
+		}
 
 		if(usbhdr)
 		{
 			uint32_t magic;
+			int ret;
 
 			magic = LE32(HOSTFS_MAGIC);
+			offer_handshake = 0;
 
-			if(euid_usb_bulk_write(usbhdr, 0x2, (char *) &magic, sizeof(magic), 1000) == sizeof(magic))
+			ret = euid_usb_bulk_write(usbhdr, 0x2, (char *) &magic, sizeof(magic), 1000);
+			if(ret != LIBUSB_ERROR_TIMEOUT)
+			{
+				handshake_timeouts = 0;
+			}
+			else if(++handshake_timeouts >= HANDSHAKE_TRIES)
+			{
+				/* The PSP reads the magic only after a USB attach, so a slow one
+				 * takes it on a retry. Not taking it time after time, the PSP is
+				 * still in the session of a host that went away without a detach
+				 * (with libusb-win32, libusb_reset_device does not reach it): it
+				 * does not read this pipe now, but it sends commands and async
+				 * data and reads their replies. Serve that session, and offer the
+				 * handshake again while the PSP is quiet, for a PSP that is only
+				 * late. */
+				fprintf(stderr, "PSP did not take the handshake, serving its earlier session"
+						" and offering the handshake while it is quiet\n");
+				handshake_timeouts = 0;
+				offer_handshake = 1;
+				ret = sizeof(magic);
+			}
+
+			if(ret == sizeof(magic))
 			{
 				while(1)
 				{
-					readlen = euid_usb_bulk_read(usbhdr, 0x81, (char*) data, 512, g_timeout);
+					/* While offering the handshake, do not wait longer than USB_TIMEOUT
+					 * between offers (a -t of 0 would wait for ever) */
+					readlen = euid_usb_bulk_read(usbhdr, 0x81, (char*) data, 512,
+							(offer_handshake && ((g_timeout <= 0) || (g_timeout > USB_TIMEOUT)))
+							? USB_TIMEOUT : g_timeout);
 					if(readlen == 0)
 					{
 						fprintf(stderr, "Read cancelled (remote disconnected)\n");
@@ -2300,12 +2340,24 @@ int start_hostfs(void)
 					}
 					else if(readlen == LIBUSB_ERROR_TIMEOUT)
 					{
+						/* A late PSP takes the offer and says hello, which ends the
+						 * offers. A PSP idle in its session does not read this pipe,
+						 * so the offer times out. One still waiting for the reply to a
+						 * command the earlier host never answered takes offers as a
+						 * malformed reply and gives that command up. */
+						if(offer_handshake)
+						{
+							euid_usb_bulk_write(usbhdr, 0x2, (char *) &magic, sizeof(magic), 100);
+						}
 						continue;
 					}
 					else if(readlen < 0)
 					{
 						break;
 					}
+
+					/* The PSP talks: its session is live */
+					offer_handshake = 0;
 
 					if(readlen < sizeof(uint32_t))
 					{
