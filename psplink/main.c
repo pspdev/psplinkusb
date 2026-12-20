@@ -151,6 +151,9 @@ void psplinkStop(void)
 
 void psplinkReset(void)
 {
+	/* The reboot waits for the module manager, which a module_start that never returned still holds. */
+	ldstartKillStuck();
+
 #if _PSP_FW_VERSION >= 200
 	{
 		struct SceKernelLoadExecVSHParam param; 
@@ -356,6 +359,7 @@ void initialise(SceSize args, void *argp)
 	}
 
 	g_context.resetonexit = ctx.resetonexit;
+	g_context.ldstarttimeout = ctx.ldstarttimeout;
 
 	sceKernelRegisterDebugPutchar(NULL);
 	enable_kprintf(1);
