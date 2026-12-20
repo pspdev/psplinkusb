@@ -22,6 +22,8 @@ struct ConfigContext
 	int  enableuser;
 	int  resetonexit;
 	int  pid;
+	/* Seconds a shell load/start waits for module_start, 0 for as long as it takes */
+	int  ldstarttimeout;
 };
 
 void configLoad(const char *bootpath, struct ConfigContext *ctx);

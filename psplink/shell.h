@@ -20,3 +20,4 @@ int shellParse(char *command);
 void shellStart(void);
 int shellInit(const char *init_dir);
 int shellParseThread(SceSize args, void *argp);
+void ldstartKillStuck(void);

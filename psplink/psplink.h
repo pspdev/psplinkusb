@@ -83,6 +83,7 @@ struct GlobalContext
 	/* Indicates the current directory */
 	char currdir[MAXPATHLEN];
 	int resetonexit;
+	int ldstarttimeout;
 	SceUID thevent;
 	int gdb;
 	int pid;
