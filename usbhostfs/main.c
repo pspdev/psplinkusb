@@ -20,6 +20,7 @@
 #include <pspusbbus.h>
 #include "usbhostfs.h"
 #include "usbasync.h"
+#include "session.h"
 
 int psplinkSetK1(int k1);
 
@@ -32,6 +33,7 @@ enum UsbEvents
 	USB_EVENT_DETACH = 2,
 	USB_EVENT_ASYNC  = 4,
 	USB_EVENT_CONNECT = 8,
+	USB_EVENT_HANDSHAKE = 16,
 	USB_EVENT_ALL = 0xFFFFFFFF
 };
 
@@ -59,7 +61,8 @@ static struct UsbdDeviceReq g_bulkout_req;
 /* Async request */
 static struct UsbdDeviceReq g_async_req;
 /* Indicates we have a connection to the PC */
-static int g_connected = 0;
+static volatile int g_connected = 0;
+static unsigned int g_session;
 /* Buffers for async data */
 static struct AsyncEndpoint *g_async_chan[MAX_ASYNC_CHANNELS];
 
@@ -75,7 +78,7 @@ struct DeviceDescriptor devdesc_hi =
 	.bMaxPacketSize = 64, 
 	.idVendor = 0, 
 	.idProduct = 0, 
-	.bcdDevice = 0x100, 
+	.bcdDevice = HOSTFS_SESSION_VERSION,
 	.iManufacturer = 0, 
 	.iProduct = 0, 
 	.iSerialNumber = 0,
@@ -150,7 +153,7 @@ struct DeviceDescriptor devdesc_full =
 	.bMaxPacketSize = 64, 
 	.idVendor = 0, 
 	.idProduct = 0, 
-	.bcdDevice = 0x100, 
+	.bcdDevice = HOSTFS_SESSION_VERSION,
 	.iManufacturer = 0, 
 	.iProduct = 0, 
 	.iSerialNumber = 0,
@@ -533,6 +536,10 @@ int command_xchg(void *outcmd, int outcmdlen, void *incmd, int incmdlen, const v
 		cmd = (struct HostFsCmd *) outcmd;
 		resp = (struct HostFsCmd *) incmd;
 
+		if(cmd->command != HOSTFS_CMD_HELLO &&
+				(!g_connected || !hostfs_prepare_command(g_session, cmd)))
+			break;
+
 		if(outcmdlen > 0)
 		{
 			err = write_data(outcmd, outcmdlen);
@@ -587,6 +594,18 @@ int command_xchg(void *outcmd, int outcmdlen, void *incmd, int incmdlen, const v
 			}
 		}
 
+		/* Tag handles before releasing the bus, even if a new host is
+		 * already waiting to replace this session. */
+		if(cmd->command == HOSTFS_CMD_OPEN)
+		{
+			struct HostFsOpenResp *r = incmd;
+			r->res = hostfs_tag_handle(g_session, r->res);
+		}
+		else if(cmd->command == HOSTFS_CMD_DOPEN)
+		{
+			struct HostFsDopenResp *r = incmd;
+			r->res = hostfs_tag_handle(g_session, r->res);
+		}
 		ret = 1;
 	}
 	while(0);
@@ -636,6 +655,8 @@ int send_async(void *data, int len)
 
 	do
 	{
+		if(!g_connected)
+			break;
 		if((data) && (len > 0))
 		{
 			err = write_data(data, len);
@@ -973,6 +994,11 @@ int usbWriteBulkData(int chan, const void *data, int len)
 
 		do
 		{
+			if(!g_connected)
+			{
+				err = -1;
+				break;
+			}
 			err = write_data(&cmd, sizeof(cmd));
 			if(err != sizeof(cmd))
 			{
@@ -1023,127 +1049,168 @@ int usbWaitForConnect(void)
 	return 0;
 }
 
-/* USB thread to handle attach/detach */
-int usb_thread(SceSize size, void *argp)
+/* Keep the legacy magic receive and the new session acknowledgement off
+ * the shared transfer buffer. Only the USB thread owns this request. */
+static struct UsbdDeviceReq handshake_req;
+static unsigned char handshake_buf[64] __attribute__((aligned(64)));
+static int handshake_pending;
+
+static int handshake_done(struct UsbdDeviceReq *req, int arg2, int arg3)
+{
+	sceKernelSetEventFlag(g_mainevent, USB_EVENT_HANDSHAKE);
+	return 0;
+}
+
+static int queue_handshake(const struct HostFsSession *session)
 {
 	int ret;
-	u32 result;
-	int retry_async = 0;
+	memset(&handshake_req, 0, sizeof(handshake_req));
+	handshake_req.data = handshake_buf;
+	handshake_req.func = handshake_done;
+	sceKernelClearEventFlag(g_mainevent, ~USB_EVENT_HANDSHAKE);
+	if(session)
+	{
+		handshake_req.endp = &endp[1];
+		handshake_req.size = sizeof(*session);
+		memcpy(handshake_buf, session, sizeof(*session));
+		sceKernelDcacheWritebackRange(handshake_buf, sizeof(handshake_buf));
+		ret = sceUsbbdReqSend(&handshake_req);
+	}
+	else
+	{
+		handshake_req.endp = &endp[2];
+		handshake_req.size = sizeof(uint32_t);
+		sceKernelDcacheInvalidateRange(handshake_buf, sizeof(handshake_buf));
+		ret = sceUsbbdReqRecv(&handshake_req);
+	}
+	handshake_pending = ret >= 0;
+	return ret;
+}
 
-	DEBUG_PRINTF("USB Thread Started\n");
+static void disconnect_session(void)
+{
+	g_connected = 0;
+	sceKernelClearEventFlag(g_mainevent, ~USB_EVENT_CONNECT);
+}
+
+/* Never reuse a request until its callback has run. The old command may
+ * have moved from sending its header to receiving a reply during cancel. */
+static int start_session(const struct HostFsSession *session)
+{
+	int i;
+	disconnect_session();
+	if(handshake_pending)
+	{
+		SceUInt timeout = 250000;
+		sceUsbbdReqCancelAll(handshake_req.endp);
+		if(sceKernelWaitEventFlag(g_mainevent, USB_EVENT_HANDSHAKE,
+				PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR, NULL, &timeout) < 0)
+			return -1;
+		handshake_pending = 0;
+	}
+	for(i = 0; i < 25; i++)
+	{
+		SceUInt timeout = 10000;
+		if(sceKernelWaitSema(g_mainsema, 1, &timeout) >= 0)
+		{
+			int ret = -1;
+			/* Never wrap into a generation still held by a PSP file. */
+			if(g_session < HOSTFS_LAST_SESSION)
+			{
+				g_session++;
+				ret = queue_handshake(session);
+			}
+			sceKernelSignalSema(g_mainsema, 1);
+			return ret;
+		}
+		sceUsbbdReqCancelAll(&endp[1]);
+		sceUsbbdReqCancelAll(&endp[2]);
+	}
+	return -1;
+}
+
+/* Listen for both a legacy magic on endpoint 2 and a fresh session on
+ * endpoint 3. A restart can arrive while a filesystem command is blocked. */
+int usb_thread(SceSize size, void *argp)
+{
+	int retry_async = 0;
+	int listening = 0;
+
 	while(1)
 	{
+		u32 result = 0;
 		SceUInt timeout = 100000;
-		ret = sceKernelWaitEventFlag(g_mainevent, USB_EVENT_ATTACH | USB_EVENT_DETACH | USB_EVENT_ASYNC
-				, PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR, &result,
-				retry_async ? &timeout : NULL);
-		if(retry_async && (ret == (int)SCE_KERNEL_ERROR_WAIT_TIMEOUT))
-		{
-			/* Retry while processing attach/detach events without delay. */
-			if(g_connected && (sceUsbGetState() & PSP_USB_CONNECTION_ESTABLISHED))
-			{
-				if(set_ayncreq(async_data, sizeof(async_data)) >= 0)
-					retry_async = 0;
-			}
-			else
-			{
-				retry_async = 0;
-				g_connected = 0;
-				sceKernelClearEventFlag(g_mainevent, ~USB_EVENT_CONNECT);
-			}
-			continue;
-		}
-		if(ret < 0)
-		{
-			DEBUG_PRINTF("Error waiting on event flag %08X\n", ret);
-			sceKernelExitDeleteThread(0);
-		}
+		int ret = sceKernelWaitEventFlag(g_mainevent, USB_EVENT_ATTACH | USB_EVENT_DETACH |
+				USB_EVENT_ASYNC | USB_EVENT_HANDSHAKE, PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR,
+				&result, retry_async ? &timeout : NULL);
+		if(ret < 0 && !(retry_async && ret == (int)SCE_KERNEL_ERROR_WAIT_TIMEOUT))
+			break;
 
 		if(result & USB_EVENT_DETACH)
 		{
-			g_connected = 0;
-			retry_async = 0;
-			sceKernelClearEventFlag(g_mainevent, ~USB_EVENT_CONNECT);
-			DEBUG_PRINTF("USB Detach occurred\n");
+			disconnect_session();
+			listening = retry_async = 0;
 		}
 
-		if(result & USB_EVENT_ASYNC)
+		/* Consume a completed request before processing any replacement. */
+		if(result & USB_EVENT_HANDSHAKE)
 		{
-			DEBUG_PRINTF("Async Request Done %d %d\n", g_async_req.retcode, g_async_req.recvsize);
-			if(g_connected)
+			handshake_pending = 0;
+			if(listening && !(result & USB_EVENT_ATTACH) && handshake_req.retcode == 0 &&
+					handshake_req.recvsize == handshake_req.size)
 			{
-				if(g_async_req.retcode == -3)
+				uint32_t magic;
+				memcpy(&magic, handshake_buf, sizeof(magic));
+				if(handshake_req.endp == &endp[1] || (magic == HOSTFS_MAGIC && send_hello_cmd()))
 				{
-					/* -3 means cancelled, not a transient receive failure.
-					 * Wait for the normal USB attach/HELLO sequence. */
-					DEBUG_PRINTF("Async USB receive cancelled; awaiting reconnect\n");
-					g_connected = 0;
-					retry_async = 0;
-					sceKernelClearEventFlag(g_mainevent, ~USB_EVENT_CONNECT);
-				}
-				else
-				{
-					if(g_async_req.retcode == 0)
-					{
-						if((g_async_req.recvsize > 0) &&
-							(g_async_req.recvsize <= sizeof(async_data)))
-							fill_async(async_data, g_async_req.recvsize);
-						else if((g_async_req.recvsize < 0) ||
-							(g_async_req.recvsize > sizeof(async_data)))
-							MODPRINTF("Invalid async USB receive size %d\n",
-								g_async_req.recvsize);
-						/* A successful zero-length packet needs no delay. */
-					}
-					else
-					{
-						MODPRINTF("Async USB receive error %08X\n", g_async_req.retcode);
-						/* Requeue after a bounded event wait; do not block detach. */
-						retry_async = 1;
-					}
-
-					/* Do not queue new work on a disconnected USB bus. */
-					if(g_connected && (sceUsbGetState() & PSP_USB_CONNECTION_ESTABLISHED))
-					{
-						if(!retry_async && (set_ayncreq(async_data, sizeof(async_data)) < 0))
-						{
-							MODPRINTF("Could not restart async USB receive; retrying\n");
-							retry_async = 1;
-						}
-					}
-					else
-					{
-						retry_async = 0;
-						g_connected = 0;
-						sceKernelClearEventFlag(g_mainevent, ~USB_EVENT_CONNECT);
-					}
+					g_connected = 1;
+					sceKernelSetEventFlag(g_mainevent, USB_EVENT_CONNECT);
 				}
 			}
 		}
 
 		if(result & USB_EVENT_ATTACH)
 		{
-			uint32_t magic;
-			g_connected = 0;
-			retry_async = 0;
-			sceKernelClearEventFlag(g_mainevent, ~USB_EVENT_CONNECT);
-			DEBUG_PRINTF("USB Attach occurred\n");
-			if(read_data(&magic, sizeof(magic)) == sizeof(magic))
+			start_session(NULL);
+			listening = retry_async = 1;
+		}
+		else if(listening && (result & USB_EVENT_ASYNC))
+		{
+			struct HostFsSession request;
+			int len = g_async_req.recvsize;
+			retry_async = 1;
+			if(g_async_req.retcode == 0 && len > 0 && len <= sizeof(async_data))
 			{
-				if(magic == HOSTFS_MAGIC)
+				if(len == sizeof(request))
 				{
-					if(send_hello_cmd())
-					{
-						if(set_ayncreq(async_data, sizeof(async_data)) >= 0)
-						{
-							g_connected = 1;
-							sceKernelSetEventFlag(g_mainevent, USB_EVENT_CONNECT);
-						}
-					}
+					memcpy(&request, async_data, sizeof(request));
+					if(request.magic == HOSTFS_SESSION_MAGIC)
+						start_session(&request);
 				}
+				else if(g_connected)
+					fill_async(async_data, len);
+			}
+			else if(g_async_req.retcode != 0)
+			{
+				/* A host-side reset may cancel the request without a
+				 * detach. Retry on the timer if the bus is still up. */
+				if(g_async_req.retcode == -3)
+					disconnect_session();
+				continue;
 			}
 		}
-	}
 
+		if(retry_async)
+		{
+			if(!(sceUsbGetState() & PSP_USB_CONNECTION_ESTABLISHED))
+			{
+				disconnect_session();
+				listening = retry_async = 0;
+			}
+			else if(set_ayncreq(async_data, sizeof(async_data)) >= 0)
+				retry_async = 0;
+		}
+	}
 	return 0;
 }
 
@@ -1153,6 +1220,7 @@ int start_func(int size, void *p)
 	int ret;
 
 	DEBUG_PRINTF("Start Function %p\n", p);
+	handshake_pending = 0;
 	g_connected = 0;
 
 	/* Fill in the descriptor tables */

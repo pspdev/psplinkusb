@@ -22,6 +22,16 @@
 #define ASYNC_MAGIC  0x782F0813
 #define BULK_MAGIC   0x782F0814
 
+/* Device revision 1.01 supports a session request on the async OUT pipe.
+ * Echo the cookie on bulk IN only after all previous transfers have stopped. */
+#define HOSTFS_SESSION_VERSION 0x0101
+#define HOSTFS_SESSION_MAGIC 0x782F0815
+struct HostFsSession
+{
+	uint32_t magic;
+	uint32_t cookie;
+} __attribute__((packed));
+
 #define HOSTFS_PATHMAX (4096)
 
 #define HOSTFS_MAX_BLOCK (64*1024)

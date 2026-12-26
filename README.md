@@ -6,6 +6,16 @@ PSPLINK allows you to start and debug homebrew for the Playstation Portable thro
 
 The usage of psplinkusb was migrated, check it out [here](https://pspdev.github.io/debugging.html).
 
+## Restarting usbhostfs_pc
+
+Update both `usbhostfs.prx` on the PSP and `usbhostfs_pc` on the computer to
+restart the host without unplugging the cable. Each restart begins a new
+session. Reopen files and directories on `host0:` after reconnecting.
+An interrupted transfer may leave a partial file.
+
+Older drivers still use the original USB attach handshake. If the host
+cannot reconnect with an older driver, unplug and reconnect the cable.
+
 ## Full manual
 
 If you need any additional information, check out the [complete online manual](psplink_manual.pdf).

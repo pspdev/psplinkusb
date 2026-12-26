@@ -2024,7 +2024,7 @@ int handle_devctl(libusb_device_handle *dev, struct HostFsDevctlCmd *cmd, int cm
 	return ret;
 }
 
-libusb_device_handle *wait_for_device(void)
+static libusb_device_handle *wait_for_device(libusb_device *skip)
 {
 	libusb_device **devs;
 	libusb_device_handle *usbdev = NULL;
@@ -2035,9 +2035,16 @@ libusb_device_handle *wait_for_device(void)
 	{
 		ssize_t devcnt = libusb_get_device_list(usbctx, &devs);
 
+		if(devcnt < 0)
+		{
+			sleep(1);
+			continue;
+		}
 		for (ssize_t i = 0; i < devcnt; i++)
 		{
 			struct libusb_device_descriptor desc;
+			if(devs[i] == skip)
+				continue;
 			int r = libusb_get_device_descriptor(devs[i], &desc);
 			if (!r) {
 				if (desc.idVendor == SONY_VID && desc.idProduct == g_pid)
@@ -2271,25 +2278,86 @@ void do_bulk(struct BulkCommand *cmd, int readlen)
 	}
 }
 
+/* Never offer handshake bytes on the reply pipe of a running session.
+ * Endpoint 3 is independent of any file transfer left by the old server. */
+static int start_session(libusb_device_handle *dev, uint32_t cookie)
+{
+	struct HostFsSession request = { LE32(HOSTFS_SESSION_MAGIC), LE32(cookie) };
+	unsigned char packet[512];
+	int i;
+
+	if(euid_usb_bulk_write(dev, 0x03, (char *)&request, sizeof(request), USB_TIMEOUT) != sizeof(request))
+		return 0;
+
+	/* Discard old data without dispatching it. Bound both the packet count
+	 * and each read even when the user requested infinite normal reads. */
+	for(i = 0; i < 16; i++)
+	{
+		int n = euid_usb_bulk_read(dev, 0x81, (char *)packet, sizeof(packet), USB_TIMEOUT);
+		if(n <= 0)
+			return 0;
+		if(n == sizeof(request) && !memcmp(packet, &request, sizeof(request)))
+			return 1;
+	}
+	return 0;
+}
+
+enum HandshakeResult
+{
+	HANDSHAKE_REPLUG = -1,
+	HANDSHAKE_RETRY = 0,
+	HANDSHAKE_READY = 1
+};
+
+static int handshake(libusb_device_handle *dev)
+{
+	uint32_t magic = LE32(HOSTFS_MAGIC);
+	struct HostFsHelloCmd hello;
+	struct libusb_device_descriptor desc;
+
+	if(libusb_get_device_descriptor(libusb_get_device(dev), &desc) < 0)
+		return 0;
+	if(desc.bcdDevice == HOSTFS_SESSION_VERSION)
+	{
+		static uint32_t cookie;
+		if(!cookie)
+			cookie = (uint32_t)time(NULL) ^ ((uint32_t)getpid() << 16);
+		return start_session(dev, ++cookie);
+	}
+
+	/* Older drivers only accept the magic on attach. A completed write
+	 * alone cannot prove that the PSP was waiting for a handshake. */
+	if(euid_usb_bulk_write(dev, 0x02, (char *)&magic, sizeof(magic), USB_TIMEOUT) != sizeof(magic))
+		return 0;
+	if(euid_usb_bulk_read(dev, 0x81, (char *)&hello, sizeof(hello), USB_TIMEOUT) != sizeof(hello)
+			|| LE32(hello.cmd.magic) != HOSTFS_MAGIC || LE32(hello.cmd.command) != HOSTFS_CMD_HELLO
+			|| hello.cmd.extralen != 0)
+		return HANDSHAKE_REPLUG;
+	return handle_hello(dev) == sizeof(struct HostFsHelloResp) ? HANDSHAKE_READY : HANDSHAKE_REPLUG;
+}
+
 int start_hostfs(void)
 {
 	uint32_t data[512/sizeof(uint32_t)];
 	int readlen;
+	libusb_device *skip = NULL;
 
 	while(1)
 	{
+		libusb_device_handle *dev;
 		init_hostfs();
-
-		usbhdr = wait_for_device();
-
-		if(usbhdr)
+		dev = wait_for_device(skip);
+		if(skip)
 		{
-			uint32_t magic;
-
-			magic = LE32(HOSTFS_MAGIC);
-
-			if(euid_usb_bulk_write(usbhdr, 0x2, (char *) &magic, sizeof(magic), 1000) == sizeof(magic))
+			libusb_unref_device(skip);
+			skip = NULL;
+		}
+		if(dev)
+		{
+			int result = handshake(dev);
+			if(result == HANDSHAKE_READY)
 			{
+				usbhdr = dev;
 				while(1)
 				{
 					readlen = euid_usb_bulk_read(usbhdr, 0x81, (char*) data, 512, g_timeout);
@@ -2349,9 +2417,19 @@ int start_hostfs(void)
 					}
 				}
 			}
-
-			close_device(usbhdr);
+			else if(result == HANDSHAKE_REPLUG)
+			{
+				/* The legacy magic may have become part of a pending reply.
+				 * Do not send it again to this attachment. */
+				skip = libusb_ref_device(libusb_get_device(dev));
+				fprintf(stderr, "Legacy USB handshake incomplete. Reconnect the cable.\n");
+			}
+			else
+			{
+				fprintf(stderr, "USB handshake failed. For older PSP drivers, reconnect the cable.\n");
+			}
 			usbhdr = NULL;
+			close_device(dev);
 		}
 
 		close_hostfs();
