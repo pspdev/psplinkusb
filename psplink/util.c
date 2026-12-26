@@ -10,6 +10,7 @@
  *
  */
 #include <pspkernel.h>
+#include <pspkerror.h>
 #include <pspdebug.h>
 #include <pspsdk.h>
 #include <stdio.h>
@@ -215,6 +216,10 @@ int handlepath(const char *currentdir, const char *relative, char *path, int typ
 		}
 	}
 
+	if(strlen(path) + strlen(relative) >= MAXPATHLEN)
+	{
+		return 0;
+	}
 	strcat(path, relative);
 	len = strlen(path);
 	while((len > 0) && (is_aspace(path[len-1])))
@@ -230,6 +235,10 @@ int handlepath(const char *currentdir, const char *relative, char *path, int typ
 
 	/* Very unsafe, but still */
 	if(type == TYPE_DIR && path[len-1] != '/') {
+		if(len + 1 >= MAXPATHLEN)
+		{
+			return 0;
+		}
 		path[len] = '/';
 		path[len+1] = 0;
 	} else if(type == TYPE_FILE && path[len-1] == '/') {
@@ -346,17 +355,21 @@ int build_bootargs(char *args, const char *bootfile, const char *execfile, int a
 	return loc;
 }
 
-int build_args(char *args, const char *execfile, int argc, char **argv)
+int build_args(char *args, unsigned int capacity, const char *execfile, int argc, char **argv)
 {
-	int loc = 0;
+	unsigned int loc = 0;
 	int i;
 
-	strcpy(args, execfile);
-	loc += strlen(execfile) + 1;
-	for(i = 0; i < argc; i++)
+	for(i = 0; i <= argc; i++)
 	{
-		strcpy(&args[loc], argv[i]);
-		loc += strlen(argv[i]) + 1;
+		const char *arg = i == 0 ? execfile : argv[i-1];
+		size_t len = strlen(arg) + 1;
+		if(len > capacity - loc)
+		{
+			return SCE_KERNEL_ERROR_ILLEGAL_ARGUMENT;
+		}
+		memcpy(args + loc, arg, len);
+		loc += len;
 	}
 
 	return loc;
@@ -369,10 +382,14 @@ int load_start_module(const char *name, int argc, char **argv)
 	char args[1024];
 	int len;
 
+	len = build_args(args, sizeof(args), name, argc, argv);
+	if(len < 0)
+	{
+		return len;
+	}
 	modid = sceKernelLoadModule(name, 0, NULL);
 	if(modid >= 0)
 	{
-		len = build_args(args, name, argc, argv);
 		modid = sceKernelStartModule(modid, len, (void *) args, &status, NULL);
 	}
 	else

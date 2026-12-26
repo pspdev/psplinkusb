@@ -52,7 +52,15 @@ static void config_pid(struct ConfigContext *ctx, const char *szVal, unsigned in
 
 static void config_ldstarttimeout(struct ConfigContext *ctx, const char *szVal, unsigned int iVal)
 {
-	ctx->ldstarttimeout = iVal;
+	/* SceUInt timeouts are in microseconds. Keep the default on invalid input. */
+	if(iVal <= 0xFFFFFFFFu / 1000000u && szVal[0] != '-' && szVal[0] != 0)
+	{
+		ctx->ldstarttimeout = iVal;
+	}
+	else
+	{
+		Kprintf("Invalid ldstarttimeout: %s\n", szVal);
+	}
 }
 
 struct psplink_config config_names[] = {
