@@ -2271,68 +2271,75 @@ void do_bulk(struct BulkCommand *cmd, int readlen)
 	}
 }
 
-/* Handshake attempts that time out before we take the PSP to be in a session */
-#define HANDSHAKE_TRIES 3
+/* Never offer handshake bytes on the reply pipe of a running session.
+ * Endpoint 3 is independent of any file transfer left by the old server. */
+static int start_session(libusb_device_handle *dev, uint32_t cookie)
+{
+	struct HostFsSession request = { LE32(HOSTFS_SESSION_MAGIC), LE32(cookie) };
+	unsigned char packet[512];
+	int i;
+
+	if(euid_usb_bulk_write(dev, 0x03, (char *)&request, sizeof(request), USB_TIMEOUT) != sizeof(request))
+		return 0;
+
+	/* Discard old data without dispatching it. Bound both the packet count
+	 * and each read even when the user requested infinite normal reads. */
+	for(i = 0; i < 16; i++)
+	{
+		int n = euid_usb_bulk_read(dev, 0x81, (char *)packet, sizeof(packet), USB_TIMEOUT);
+		if(n <= 0)
+			return 0;
+		if(n == sizeof(request) && !memcmp(packet, &request, sizeof(request)))
+			return 1;
+	}
+	return 0;
+}
+
+static int handshake(libusb_device_handle *dev)
+{
+	uint32_t magic = LE32(HOSTFS_MAGIC);
+	struct HostFsHelloCmd hello;
+	struct libusb_device_descriptor desc;
+
+	if(libusb_get_device_descriptor(libusb_get_device(dev), &desc) < 0)
+		return 0;
+	if(desc.bcdDevice == HOSTFS_SESSION_VERSION)
+	{
+		static uint32_t cookie;
+		if(!cookie)
+			cookie = (uint32_t)time(NULL) ^ ((uint32_t)getpid() << 16);
+		return start_session(dev, ++cookie);
+	}
+
+	/* Older drivers only accept the magic on attach. A completed write
+	 * alone cannot prove that the PSP was waiting for a handshake. */
+	if(euid_usb_bulk_write(dev, 0x02, (char *)&magic, sizeof(magic), USB_TIMEOUT) != sizeof(magic))
+		return 0;
+	if(euid_usb_bulk_read(dev, 0x81, (char *)&hello, sizeof(hello), USB_TIMEOUT) != sizeof(hello)
+			|| LE32(hello.cmd.magic) != HOSTFS_MAGIC || LE32(hello.cmd.command) != HOSTFS_CMD_HELLO
+			|| hello.cmd.extralen != 0)
+		return 0;
+	return handle_hello(dev) == sizeof(struct HostFsHelloResp);
+}
 
 int start_hostfs(void)
 {
 	uint32_t data[512/sizeof(uint32_t)];
 	int readlen;
-	int handshake_timeouts = 0;
-	int offer_handshake;
-	time_t waited;
 
 	while(1)
 	{
+		libusb_device_handle *dev;
 		init_hostfs();
-
-		waited = time(NULL);
-		usbhdr = wait_for_device();
-		if(time(NULL) - waited > 1)
+		dev = wait_for_device();
+		if(dev)
 		{
-			/* The PSP was away: count the timeouts of this attach only */
-			handshake_timeouts = 0;
-		}
-
-		if(usbhdr)
-		{
-			uint32_t magic;
-			int ret;
-
-			magic = LE32(HOSTFS_MAGIC);
-			offer_handshake = 0;
-
-			ret = euid_usb_bulk_write(usbhdr, 0x2, (char *) &magic, sizeof(magic), 1000);
-			if(ret != LIBUSB_ERROR_TIMEOUT)
+			if(handshake(dev))
 			{
-				handshake_timeouts = 0;
-			}
-			else if(++handshake_timeouts >= HANDSHAKE_TRIES)
-			{
-				/* The PSP reads the magic only after a USB attach, so a slow one
-				 * takes it on a retry. Not taking it time after time, the PSP is
-				 * still in the session of a host that went away without a detach
-				 * (with libusb-win32, libusb_reset_device does not reach it): it
-				 * does not read this pipe now, but it sends commands and async
-				 * data and reads their replies. Serve that session, and offer the
-				 * handshake again while the PSP is quiet, for a PSP that is only
-				 * late. */
-				fprintf(stderr, "PSP did not take the handshake, serving its earlier session"
-						" and offering the handshake while it is quiet\n");
-				handshake_timeouts = 0;
-				offer_handshake = 1;
-				ret = sizeof(magic);
-			}
-
-			if(ret == sizeof(magic))
-			{
+				usbhdr = dev;
 				while(1)
 				{
-					/* While offering the handshake, do not wait longer than USB_TIMEOUT
-					 * between offers (a -t of 0 would wait for ever) */
-					readlen = euid_usb_bulk_read(usbhdr, 0x81, (char*) data, 512,
-							(offer_handshake && ((g_timeout <= 0) || (g_timeout > USB_TIMEOUT)))
-							? USB_TIMEOUT : g_timeout);
+					readlen = euid_usb_bulk_read(usbhdr, 0x81, (char*) data, 512, g_timeout);
 					if(readlen == 0)
 					{
 						fprintf(stderr, "Read cancelled (remote disconnected)\n");
@@ -2340,24 +2347,12 @@ int start_hostfs(void)
 					}
 					else if(readlen == LIBUSB_ERROR_TIMEOUT)
 					{
-						/* A late PSP takes the offer and says hello, which ends the
-						 * offers. A PSP idle in its session does not read this pipe,
-						 * so the offer times out. One still waiting for the reply to a
-						 * command the earlier host never answered takes offers as a
-						 * malformed reply and gives that command up. */
-						if(offer_handshake)
-						{
-							euid_usb_bulk_write(usbhdr, 0x2, (char *) &magic, sizeof(magic), 100);
-						}
 						continue;
 					}
 					else if(readlen < 0)
 					{
 						break;
 					}
-
-					/* The PSP talks: its session is live */
-					offer_handshake = 0;
 
 					if(readlen < sizeof(uint32_t))
 					{
@@ -2401,9 +2396,12 @@ int start_hostfs(void)
 					}
 				}
 			}
-
-			close_device(usbhdr);
+			else
+			{
+				fprintf(stderr, "USB handshake failed. For older PSP drivers, reconnect the cable.\n");
+			}
 			usbhdr = NULL;
+			close_device(dev);
 		}
 
 		close_hostfs();
