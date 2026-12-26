@@ -104,8 +104,8 @@ int main(void)
 	assert(!connect_test(HOSTFS_SESSION_VERSION, TIMEOUT) && writes == 1 && reads == 1);
 	assert(!connect_test(HOSTFS_SESSION_VERSION, SHORT_WRITE) && reads == 0);
 	assert(connect_test(0x100, FRESH) && writes == 2 && reads == 1);
-	assert(!connect_test(0x100, WRONG) && writes == 1);
-	assert(!connect_test(0x100, TIMEOUT) && writes == 1);
+	assert(connect_test(0x100, WRONG) == HANDSHAKE_REPLUG && writes == 1);
+	assert(connect_test(0x100, TIMEOUT) == HANDSHAKE_REPLUG && writes == 1);
 	puts("HostFS session test passed");
 	return 0;
 }

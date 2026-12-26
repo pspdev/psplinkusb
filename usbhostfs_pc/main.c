@@ -2024,7 +2024,7 @@ int handle_devctl(libusb_device_handle *dev, struct HostFsDevctlCmd *cmd, int cm
 	return ret;
 }
 
-libusb_device_handle *wait_for_device(void)
+static libusb_device_handle *wait_for_device(libusb_device *skip)
 {
 	libusb_device **devs;
 	libusb_device_handle *usbdev = NULL;
@@ -2035,9 +2035,16 @@ libusb_device_handle *wait_for_device(void)
 	{
 		ssize_t devcnt = libusb_get_device_list(usbctx, &devs);
 
+		if(devcnt < 0)
+		{
+			sleep(1);
+			continue;
+		}
 		for (ssize_t i = 0; i < devcnt; i++)
 		{
 			struct libusb_device_descriptor desc;
+			if(devs[i] == skip)
+				continue;
 			int r = libusb_get_device_descriptor(devs[i], &desc);
 			if (!r) {
 				if (desc.idVendor == SONY_VID && desc.idProduct == g_pid)
@@ -2295,6 +2302,13 @@ static int start_session(libusb_device_handle *dev, uint32_t cookie)
 	return 0;
 }
 
+enum HandshakeResult
+{
+	HANDSHAKE_REPLUG = -1,
+	HANDSHAKE_RETRY = 0,
+	HANDSHAKE_READY = 1
+};
+
 static int handshake(libusb_device_handle *dev)
 {
 	uint32_t magic = LE32(HOSTFS_MAGIC);
@@ -2318,23 +2332,30 @@ static int handshake(libusb_device_handle *dev)
 	if(euid_usb_bulk_read(dev, 0x81, (char *)&hello, sizeof(hello), USB_TIMEOUT) != sizeof(hello)
 			|| LE32(hello.cmd.magic) != HOSTFS_MAGIC || LE32(hello.cmd.command) != HOSTFS_CMD_HELLO
 			|| hello.cmd.extralen != 0)
-		return 0;
-	return handle_hello(dev) == sizeof(struct HostFsHelloResp);
+		return HANDSHAKE_REPLUG;
+	return handle_hello(dev) == sizeof(struct HostFsHelloResp) ? HANDSHAKE_READY : HANDSHAKE_REPLUG;
 }
 
 int start_hostfs(void)
 {
 	uint32_t data[512/sizeof(uint32_t)];
 	int readlen;
+	libusb_device *skip = NULL;
 
 	while(1)
 	{
 		libusb_device_handle *dev;
 		init_hostfs();
-		dev = wait_for_device();
+		dev = wait_for_device(skip);
+		if(skip)
+		{
+			libusb_unref_device(skip);
+			skip = NULL;
+		}
 		if(dev)
 		{
-			if(handshake(dev))
+			int result = handshake(dev);
+			if(result == HANDSHAKE_READY)
 			{
 				usbhdr = dev;
 				while(1)
@@ -2395,6 +2416,13 @@ int start_hostfs(void)
 						fprintf(stderr, "Error, invalid magic %08X\n", LE32(data[0]));
 					}
 				}
+			}
+			else if(result == HANDSHAKE_REPLUG)
+			{
+				/* The legacy magic may have become part of a pending reply.
+				 * Do not send it again to this attachment. */
+				skip = libusb_ref_device(libusb_get_device(dev));
+				fprintf(stderr, "Legacy USB handshake incomplete. Reconnect the cable.\n");
 			}
 			else
 			{
