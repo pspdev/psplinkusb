@@ -50,10 +50,24 @@ static void config_pid(struct ConfigContext *ctx, const char *szVal, unsigned in
 	ctx->pid = iVal;
 }
 
+static void config_ldstarttimeout(struct ConfigContext *ctx, const char *szVal, unsigned int iVal)
+{
+	/* SceUInt timeouts are in microseconds. Keep the default on invalid input. */
+	if(iVal <= 0xFFFFFFFFu / 1000000u && szVal[0] != '-' && szVal[0] != 0)
+	{
+		ctx->ldstarttimeout = iVal;
+	}
+	else
+	{
+		Kprintf("Invalid ldstarttimeout: %s\n", szVal);
+	}
+}
+
 struct psplink_config config_names[] = {
 	{ "pluser", 1, config_pluser },
 	{ "resetonexit", 1, config_resetonexit },
 	{ "pid", 1, config_pid },
+	{ "ldstarttimeout", 1, config_ldstarttimeout },
 	{ NULL, 0, NULL }
 };
 
@@ -63,6 +77,7 @@ void configLoad(const char *bootpath, struct ConfigContext *ctx)
 	struct ConfigFile cnf;
 
 	memset(ctx, 0, sizeof(*ctx));
+	ctx->ldstarttimeout = 5;
 	strcpy(cnf_path, bootpath);
 	strcat(cnf_path, "psplink.ini");
 	Kprintf("Config Path %s\n", cnf_path);

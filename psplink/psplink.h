@@ -50,6 +50,7 @@ int shprintf(const char *fmt, ...);
 #define SHELL_PRINT_CMD(cmd, fmt, ...) shprintf("\xff" "%c" fmt "\xfe", cmd, ## __VA_ARGS__)
 
 void psplinkReset(void);
+int psplinkTryReset(void);
 void psplinkStop(void);
 unsigned int  psplinkSetK1(unsigned int k1);
 void psplinkGetCop0(unsigned int *regs);
@@ -83,6 +84,7 @@ struct GlobalContext
 	/* Indicates the current directory */
 	char currdir[MAXPATHLEN];
 	int resetonexit;
+	int ldstarttimeout;
 	SceUID thevent;
 	int gdb;
 	int pid;

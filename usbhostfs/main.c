@@ -504,6 +504,13 @@ int write_data_large(const void *data, int size)
 	return size;
 }
 
+/* A reply command an older usbhostfs_pc sends that isn't the request's own. Before c231b89 it
+ * answered HOSTFS_CMD_DREAD with HOSTFS_CMD_READ, which this module didn't check then. */
+static int legacy_reply(int request, int reply)
+{
+	return (request == HOSTFS_CMD_DREAD) && (reply == HOSTFS_CMD_READ);
+}
+
 /* Exchange a HOSTFS command with the PC host */
 int command_xchg(void *outcmd, int outcmdlen, void *incmd, int incmdlen, const void *outdata, 
 		int outlen, void *indata, int inlen)
@@ -555,7 +562,7 @@ int command_xchg(void *outcmd, int outcmdlen, void *incmd, int incmdlen, const v
 				break;
 			}
 
-			if((resp->magic != HOSTFS_MAGIC) || (resp->command != cmd->command))
+			if((resp->magic != HOSTFS_MAGIC) || ((resp->command != cmd->command) && !legacy_reply(cmd->command, resp->command)))
 			{
 				MODPRINTF("Invalid response packet magic: %08X, command: %08X\n", resp->magic, resp->command);
 				break;

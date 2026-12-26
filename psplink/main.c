@@ -151,6 +151,19 @@ void psplinkStop(void)
 
 void psplinkReset(void)
 {
+	psplinkTryReset();
+}
+
+int psplinkTryReset(void)
+{
+	/* The reboot waits for the module manager, which a module_start that never returned still holds. */
+	int ret = ldstartKillStuck();
+	if(ret < 0)
+	{
+		SHELL_PRINT("Reset deferred, load/start still pending (0x%08X). Retry reset.\n", ret);
+		return ret;
+	}
+
 #if _PSP_FW_VERSION >= 200
 	{
 		struct SceKernelLoadExecVSHParam param; 
@@ -191,7 +204,7 @@ void psplinkReset(void)
 
 		sceKernelSuspendAllUserThreads();
 
-		sceKernelLoadExecVSHMs2(g_context.bootfile, &param);
+		return sceKernelLoadExecVSHMs2(g_context.bootfile, &param);
 	}
 #else
 	{
@@ -227,7 +240,7 @@ void psplinkReset(void)
 
 		sceKernelSuspendAllUserThreads();
 
-		sceKernelLoadExec(g_context.bootfile, &le);
+		return sceKernelLoadExec(g_context.bootfile, &le);
 	}
 #endif
 }
@@ -356,6 +369,7 @@ void initialise(SceSize args, void *argp)
 	}
 
 	g_context.resetonexit = ctx.resetonexit;
+	g_context.ldstarttimeout = ctx.ldstarttimeout;
 
 	sceKernelRegisterDebugPutchar(NULL);
 	enable_kprintf(1);

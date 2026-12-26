@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pspkernel.h>
+#include <pspkerror.h>
 #include <pspdebug.h>
 #include <pspsdk.h>
 #include <pspusb.h>
@@ -1202,13 +1203,17 @@ static int modstart_cmd(int argc, char **argv, unsigned int *vRet)
 
 		if(argc > 1)
 		{
-			len = build_args(args, argv[1], argc - 2, &argv[2]);
+			len = build_args(args, sizeof(args), argv[1], argc - 2, &argv[2]);
 		}
 		else
 		{
-			len = build_args(args, "unknown", 0, NULL);
+			len = build_args(args, sizeof(args), "unknown", 0, NULL);
 		}
 
+		if(len < 0)
+		{
+			return CMD_ERROR;
+		}
 		uid_ret = sceKernelStartModule(uid, len, args, &status, NULL);
 		SHELL_PRINT("Module Start 0x%08X Status 0x%08X\n", uid_ret, status);
 
@@ -1501,7 +1506,11 @@ static int modexec_cmd(int argc, char **argv, unsigned int *vRet)
 
 	if(handlepath(g_context.currdir, file, path, TYPE_FILE, 1))
 	{
-		len = build_args(args, path, argc - 1, &argv[1]);
+		len = build_args(args, sizeof(args), path, argc - 1, &argv[1]);
+		if(len < 0)
+		{
+			return CMD_ERROR;
+		}
 		le.size = sizeof(le);
 		le.args = len;
 		le.argp = args;
@@ -1515,6 +1524,165 @@ static int modexec_cmd(int argc, char **argv, unsigned int *vRet)
 	return CMD_OK;
 }
 
+/* Copied onto the worker thread's stack by sceKernelStartThread. */
+struct LdStartArgs
+{
+	int  len;
+	char args[1024];
+};
+
+/* The module manager serializes starts. Do not queue more workers behind a
+ * hung module_start, or fall back to blocking the shell. */
+static SceUID g_ldstart_thid;
+static volatile SceUID g_ldstart_modid;
+
+static int ldstart_thread(SceSize size, void *argp)
+{
+	struct LdStartArgs *a = (struct LdStartArgs *) argp;
+	SceUID modid;
+	int status;
+
+	modid = sceKernelLoadModule(a->args, 0, NULL);
+	if(modid >= 0)
+	{
+		g_ldstart_modid = modid;
+		modid = sceKernelStartModule(modid, a->len, a->args, &status, NULL);
+	}
+	else
+	{
+		Kprintf("lsm: Error loading module %s %08X\n", a->args, modid);
+	}
+
+	return modid;
+}
+
+/* Only the shell owns and deletes the worker. Reset can also run on a
+ * separate thread while the shell is waiting for its exit status. */
+static int ldstart_reap(void)
+{
+	SceKernelThreadInfo info;
+	int ret;
+
+	if(g_ldstart_thid <= 0)
+	{
+		return 0;
+	}
+	memset(&info, 0, sizeof(info));
+	info.size = sizeof(info);
+	ret = sceKernelReferThreadStatus(g_ldstart_thid, &info);
+	if(ret >= 0)
+	{
+		if(!(info.status & PSP_THREAD_STOPPED))
+		{
+			return SCE_KERNEL_ERROR_MODULE_MGR_BUSY;
+		}
+		ret = sceKernelDeleteThread(g_ldstart_thid);
+	}
+	if(ret < 0 && ret != (int) SCE_KERNEL_ERROR_UNKNOWN_THID)
+	{
+		return ret;
+	}
+	g_ldstart_thid = 0;
+	return 0;
+}
+
+/* Reboot needs the module manager lock held by module_start. */
+int ldstartKillStuck(void)
+{
+	SceUID thid = g_ldstart_thid;
+	SceUID modid = g_ldstart_modid;
+	SceUInt timeout = 1000000;
+	int ret;
+
+	if(thid <= 0)
+	{
+		return 0;
+	}
+	if(modid > 0)
+	{
+		SceUID thids[100];
+		int count, j;
+
+		/* Do not kill threads of a module that has finished starting. */
+		SceKernelThreadInfo info;
+		memset(&info, 0, sizeof(info));
+		info.size = sizeof(info);
+		ret = sceKernelReferThreadStatus(thid, &info);
+		if(ret == (int) SCE_KERNEL_ERROR_UNKNOWN_THID || (ret >= 0 && (info.status & PSP_THREAD_STOPPED)))
+		{
+			return 0;
+		}
+		if(ret < 0)
+		{
+			return ret;
+		}
+		count = psplinkReferThreadsByModule(SCE_KERNEL_TMID_Thread, modid, thids, 100);
+		for(j = 0; j < count; j++)
+		{
+			ret = sceKernelTerminateDeleteThread(thids[j]);
+			if(ret < 0)
+			{
+				SHELL_PRINT("Failed to end thread 0x%08X: 0x%08X\n", thids[j], ret);
+			}
+		}
+	}
+	ret = sceKernelWaitThreadEnd(thid, &timeout);
+	return ret == (int) SCE_KERNEL_ERROR_UNKNOWN_THID ? 0 : ret;
+}
+
+static SceUID ldstart_async(const char *path, int argc, char **argv, int *running)
+{
+	struct LdStartArgs a = {0};
+	SceUID thid;
+	SceUInt timeout = g_context.ldstarttimeout * 1000000u;
+	int ret;
+
+	*running = 0;
+	ret = ldstart_reap();
+	if(ret < 0)
+	{
+		return ret;
+	}
+
+	a.len = build_args(a.args, sizeof(a.args), path, argc, argv);
+	if(a.len < 0)
+	{
+		return a.len;
+	}
+	/* The first argument is the resolved module path. */
+	thid = sceKernelCreateThread("PspLinkLdStart", ldstart_thread, 0x10, 0x4000, 0, NULL);
+	if(thid < 0)
+	{
+		return thid;
+	}
+	g_ldstart_modid = 0;
+	g_ldstart_thid = thid;
+	ret = sceKernelStartThread(thid, sizeof(a), &a);
+	if(ret < 0)
+	{
+		if(sceKernelDeleteThread(thid) >= 0)
+		{
+			g_ldstart_thid = 0;
+		}
+		return ret;
+	}
+
+	ret = sceKernelWaitThreadEnd(thid, timeout ? &timeout : NULL);
+	if(ret == (int) SCE_KERNEL_ERROR_WAIT_TIMEOUT)
+	{
+		*running = 1;
+		return 0;
+	}
+	if(ret < 0)
+	{
+		/* The worker may still be running. Reap it on the next command. */
+		return ret;
+	}
+	ret = sceKernelGetThreadExitStatus(thid);
+	ldstart_reap();
+	return ret;
+}
+
 static int ldstart_cmd(int argc, char **argv, unsigned int *vRet)
 {
 	char path[MAXPATHLEN];
@@ -1524,11 +1692,22 @@ static int ldstart_cmd(int argc, char **argv, unsigned int *vRet)
 	if(argc > 0)
 	{
 		SceUID modid;
+		int running;
 
 		if(handlepath(g_context.currdir, argv[0], path, TYPE_FILE, 1))
 		{
-			modid = load_start_module(path, argc-1, &argv[1]);
-			if(modid >= 0)
+			modid = ldstart_async(path, argc-1, &argv[1], &running);
+			if(running)
+			{
+				SHELL_PRINT("Load/Start %s still pending after %d s\n", path, g_context.ldstarttimeout);
+			}
+			else if(modid == (int) SCE_KERNEL_ERROR_MODULE_MGR_BUSY)
+			{
+				SHELL_PRINT("Module manager busy. Wait for the previous load/start or reset.\n");
+				*vRet = modid;
+				return CMD_ERROR;
+			}
+			else if(modid >= 0)
 			{
 				if(!psplinkReferModule(modid, &info))
 				{
@@ -1682,9 +1861,7 @@ static int reset_cmd(int argc, char **argv, unsigned int *vRet)
 		}
 	}
 
-	psplinkReset();
-
-	return CMD_OK;
+	return psplinkTryReset() < 0 ? CMD_ERROR : CMD_OK;
 }
 
 static int list_dir(const char *name)

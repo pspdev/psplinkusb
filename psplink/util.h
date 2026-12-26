@@ -34,7 +34,7 @@ char upcase(char ch);
 int is_aspace(int ch);
 int is_alnum(char ch);
 int build_bootargs(char *args, const char *bootfile, const char *execfile, int argc, char **argv);
-int build_args(char *args, const char *execfile, int argc, char **argv);
+int build_args(char *args, unsigned int capacity, const char *execfile, int argc, char **argv);
 int handlepath(const char *currentdir, const char *relative, char *path, int type, int validate);
 int findinpath(const char *relative, char *output, const char *pathvar);
 int load_start_module(const char *name, int argc, char **argv);
