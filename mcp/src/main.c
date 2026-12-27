@@ -1,4 +1,7 @@
 #include "server.h"
+#ifdef __CYGWIN__
+#include <io.h>
+#endif
 #include <signal.h>
 #include <time.h>
 #include <arpa/inet.h>

@@ -264,6 +264,28 @@ static void le32(unsigned char *p, unsigned v)
 		p[i] = v >> (8 * i);
 }
 
+// Keep comparisons entirely on the test side. A mask marks dynamic pixels
+// (e.g. a timer) and tolerance applies to each RGB component separately.
+static unsigned differences(const unsigned char *reference, const unsigned char *actual,
+							const unsigned char *mask, int tolerance)
+{
+	unsigned changed = 0;
+	for (unsigned i = 0; i < 480 * 272; i++)
+	{
+		if (mask && mask[i])
+			continue;
+		for (unsigned j = i * 3; j < i * 3 + 3; j++)
+		{
+			if (abs(reference[j] - actual[j]) > tolerance)
+			{
+				changed++;
+				break;
+			}
+		}
+	}
+	return changed;
+}
+
 static void picture(bool corrupt)
 {
 	call("screenshot", "{}");
@@ -321,9 +343,20 @@ static void picture(bool corrupt)
 	assert(n ==
 		   yyjson_get_uint(yyjson_obj_get(yyjson_obj_get(r, "structuredContent"), "byteLength")));
 	assert(!lodepng_decode24(&rgb, &w, &h, png, n) && w == 480 && h == 272);
+	static unsigned char expected[480 * 272 * 3], mask[480 * 272];
 	for (unsigned i = 0; i < w * h; i++)
-		assert(rgb[i * 3] == (i % w & 255) && rgb[i * 3 + 1] == (i / w & 255) &&
-			   rgb[i * 3 + 2] == counter);
+	{
+		expected[i * 3] = i % w & 255;
+		expected[i * 3 + 1] = i / w & 255;
+		expected[i * 3 + 2] = counter;
+	}
+	assert(differences(expected, rgb, NULL, 0) == 0);
+	// A single changed pixel must fail an exact comparison.
+	rgb[0]++;
+	assert(differences(expected, rgb, NULL, 0) == 1);
+	assert(differences(expected, rgb, NULL, 1) == 0);
+	mask[0] = 1;
+	assert(differences(expected, rgb, mask, 0) == 0);
 	free(rgb);
 	free(png);
 	assert(access(path, F_OK) < 0);
@@ -380,16 +413,22 @@ static void controller(void)
 	sync_command("modlist");
 	reply("<Module List (0 modules)>\r\n", 0);
 	failure("REMOTEJOY_MISSING");
-	call("press", "{\"buttons\":[\"cross\"],\"duration_ms\":150}");
-	modules();
-	int fd = channel(4);
-	event(fd, 1, 0x4000);
-	struct pollfd p = {fd, POLLIN, 0};
-	assert(poll(&p, 1, 80) == 0);
-	event(fd, 2, 0x4000);
-	counter++;
-	assert(yyjson_equals_str(yyjson_obj_get(success(), "delivery"), "unconfirmed"));
-	picture(false);
+	int fd = -1;
+	int loops = getenv("MCP_SOAK") ? 100 : 1;
+	for (int attempt = 0; attempt < loops; attempt++)
+	{
+		call("press", "{\"buttons\":[\"cross\"],\"duration_ms\":150}");
+		modules();
+		if (fd < 0)
+			fd = channel(4);
+		event(fd, 1, 0x4000);
+		struct pollfd p = {fd, POLLIN, 0};
+		assert(poll(&p, 1, 80) == 0);
+		event(fd, 2, 0x4000);
+		counter++;
+		assert(yyjson_equals_str(yyjson_obj_get(success(), "delivery"), "unconfirmed"));
+		picture(false);
+	}
 	call("sequence", "{\"steps\":[{\"kind\":\"wait\",\"duration_ms\":1},{\"kind\":\"analog\",\"x\":"
 					 "0,\"y\":255},{\"kind\":\"press\",\"buttons\":[\"up\",\"cross\"]}]}");
 	modules();
@@ -425,7 +464,7 @@ static void controller(void)
 #endif
 int main(void)
 {
-	alarm(45);
+	alarm(getenv("MCP_SOAK") ? 300 : 45);
 	setup();
 	start(false);
 	handshake(5);

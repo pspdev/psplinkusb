@@ -1,6 +1,7 @@
 name: PSPLink MCP
 on:
   push:
+    branches: [master]
     paths: &inputs
       - 'mcp/**'
       - 'Makefile.clients'
@@ -55,3 +56,10 @@ jobs:
         with:
           packages: gcc-core make
       - run: make -C mcp WITH_JOY=0 check
+  fedora:
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: dnf -y install gcc make gawk
+      - run: make -C mcp -j2 WITH_JOY=0 check

@@ -15,7 +15,7 @@ make -C mcp install PREFIX=/absolute/toolchain
 
 With a PSPSDK installation, the defaults use `psp-config`. Otherwise pass `PSPSDK_CTRL_DIR=/absolute/pspsdk/src/ctrl` for the controller constants or `WITH_JOY=0` to omit input support. Vendored [dependencies](vendor/README.md) build offline. The optional targets in Makefile.clients are `mcp`, `check-mcp`, `install-mcp`, `clean-mcp` and `mcp-source`. The latter stages sources under release/pc for a standalone `make -C release/pc/mcp check`. Regular PSP and client builds remain independent.
 
-`check` launches the executable over pipes against ephemeral loopback listeners. It validates protocol responses, malformed requests, framing, stale replies, launch outcomes, log cursors, capture errors, every decoded RGB pixel and, with input enabled, timing and release during cancellation, SIGTERM and EOF. It never uses the operator's bridge.
+`check` launches the executable over pipes against ephemeral loopback listeners. It validates protocol responses, malformed requests, framing, stale replies, launch outcomes, log cursors, capture errors, every decoded RGB pixel and, with input enabled, timing and release during cancellation, SIGTERM and EOF. It never uses the operator’s bridge. Run `MCP_SOAK=1 make -C mcp check` with controller support for 100 press and capture iterations.
 
 ## Connect a client
 
