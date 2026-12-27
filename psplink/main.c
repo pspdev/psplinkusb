@@ -374,6 +374,8 @@ void initialise(SceSize args, void *argp)
 	sceKernelRegisterDebugPutchar(NULL);
 	enable_kprintf(1);
 	debugHwInit();
+	if(ctx.idleexit)
+		shellInitIdleExit();
 	modLoad(g_context.bootpath);
 }
 

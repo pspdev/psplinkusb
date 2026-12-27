@@ -6,6 +6,18 @@ PSPLINK allows you to start and debug homebrew for the Playstation Portable thro
 
 The usage of psplinkusb was migrated, check it out [here](https://pspdev.github.io/debugging.html).
 
+## Exiting PSPLink from the PSP
+
+Press **HOME** once while PSPLink is idle to return directly to the XMB.
+This works without a USB host. Set `idleexit=0` in `psplink.ini`
+and restart PSPLink to disable the shortcut.
+
+PSPLink records its startup modules before processing `modload.ini`.
+The shortcut requires that same set of modules and no active shell command
+or pending load/start. While any extra module is loaded, including RemoteJoy,
+PSPLink leaves HOME to the module. If HOME was held during startup or unload,
+release it and press it again. You can also exit with `pspsh -e "exit"`.
+
 ## Restarting usbhostfs_pc
 
 Update both `usbhostfs.prx` on the PSP and `usbhostfs_pc` on the computer to

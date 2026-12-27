@@ -21,3 +21,4 @@ void shellStart(void);
 int shellInit(const char *init_dir);
 int shellParseThread(SceSize args, void *argp);
 int ldstartKillStuck(void);
+void shellInitIdleExit(void);

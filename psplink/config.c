@@ -45,6 +45,11 @@ static void config_resetonexit(struct ConfigContext *ctx, const char *szVal, uns
 	ctx->resetonexit = iVal;
 }
 
+static void config_idleexit(struct ConfigContext *ctx, const char *szVal, unsigned int iVal)
+{
+	ctx->idleexit = iVal == 1;
+}
+
 static void config_pid(struct ConfigContext *ctx, const char *szVal, unsigned int iVal)
 {
 	ctx->pid = iVal;
@@ -66,6 +71,7 @@ static void config_ldstarttimeout(struct ConfigContext *ctx, const char *szVal, 
 struct psplink_config config_names[] = {
 	{ "pluser", 1, config_pluser },
 	{ "resetonexit", 1, config_resetonexit },
+	{ "idleexit", 1, config_idleexit },
 	{ "pid", 1, config_pid },
 	{ "ldstarttimeout", 1, config_ldstarttimeout },
 	{ NULL, 0, NULL }
@@ -78,6 +84,7 @@ void configLoad(const char *bootpath, struct ConfigContext *ctx)
 
 	memset(ctx, 0, sizeof(*ctx));
 	ctx->ldstarttimeout = 5;
+	ctx->idleexit = 1;
 	strcpy(cnf_path, bootpath);
 	strcat(cnf_path, "psplink.ini");
 	Kprintf("Config Path %s\n", cnf_path);
