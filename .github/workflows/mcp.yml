@@ -1,0 +1,57 @@
+name: PSPLink MCP
+on:
+  push:
+    paths: &inputs
+      - 'mcp/**'
+      - 'Makefile.clients'
+      - 'pspsdk-headers.mk'
+      - 'psplink/shellcmd.h'
+      - 'usbhostfs/usbasync.h'
+      - 'pspsh/joy.h'
+      - 'tools/remotejoy/remotejoy.h'
+      - '.github/workflows/mcp.yml'
+  pull_request:
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned controller header
+        run: |
+          mkdir -p .deps
+          curl -fsSL https://raw.githubusercontent.com/pspdev/pspsdk/3534a9b29b160016cb6ac70f6e31a275ef0860a0/src/ctrl/pspctrl.h -o .deps/pspctrl.h
+      - run: make -C mcp -j2 WITH_JOY=0 check
+      - run: make -C mcp -j2 PSPSDK_CTRL_DIR=../.deps check install DESTDIR="$RUNNER_TEMP/stage" PREFIX=/usr
+      - run: "$RUNNER_TEMP/stage/usr/bin/psplink-mcp --version"
+      - name: Sanitizers
+        if: runner.os == 'Linux'
+        run: |
+          make -C mcp clean
+          make -C mcp -j2 PSPSDK_CTRL_DIR=../.deps CC=clang CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" LDFLAGS="-fsanitize=address,undefined" check
+  sdk:
+    runs-on: ubuntu-latest
+    container: ghcr.io/pspdev/pspsdk:latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: apk add --no-cache build-base
+      - run: make -f Makefile.clients -j2 check-mcp
+      - run: make -C mcp/tests/psp
+      - run: make -f Makefile.clients mcp-source && make -C release/pc/mcp -j2 check
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: egor-tensin/setup-cygwin@v4
+        with:
+          packages: gcc-core make
+      - run: make -C mcp WITH_JOY=0 check

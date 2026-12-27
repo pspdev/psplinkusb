@@ -1,0 +1,312 @@
+#include "server.h"
+#include "lodepng.h"
+#include <sys/stat.h>
+#include <limits.h>
+#define PIXELS (480 * 272)
+#define BMP_SIZE (54 + PIXELS * 3)
+
+static bool identifier(const char *s)
+{
+	return s && *s && strlen(s) <= 48 &&
+		   strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") ==
+			   strlen(s);
+}
+
+// Walk components relative to the operator's root. The bridge opens paths
+// independently, so the operator must keep this directory trusted and stable.
+static bool approved(const char *path)
+{
+	if (!path || strlen(path) < 5 || strlen(path) > 400 || strcmp(path + strlen(path) - 4, ".prx"))
+		return false;
+	if (strspn(path, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-./") !=
+		strlen(path))
+		return false;
+	char copy[401];
+	strcpy(copy, path);
+	int fd = open(server.root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+	char *p = copy;
+	while (fd >= 0)
+	{
+		char *slash = strchr(p, '/');
+		if (slash)
+			*slash = 0;
+		if (!*p || !strcmp(p, ".") || !strcmp(p, ".."))
+		{
+			close(fd);
+			return false;
+		}
+		int next = openat(fd, p, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | (slash ? O_DIRECTORY : 0));
+		close(fd);
+		fd = next;
+		if (!slash)
+			break;
+		p = slash + 1;
+	}
+	if (fd < 0)
+		return false;
+	struct stat st;
+	bool ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_nlink == 1 && st.st_size > 0;
+	close(fd);
+	return ok;
+}
+
+bool load_manifest(const char *path)
+{
+	if (path[0] != '/')
+		return false;
+	char full[PATH_MAX];
+	struct stat st;
+	if (!realpath(path, full) ||
+		(!strncmp(full, server.root, strlen(server.root)) && full[strlen(server.root)] == '/'))
+		return false;
+	int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+	if (fd < 0)
+		return false;
+	char buf[LIMIT + 1];
+	ssize_t n = read(fd, buf, sizeof buf);
+	bool ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
+			  !(st.st_mode & 0022) && st.st_nlink == 1 && n == st.st_size && n > 0 && n <= LIMIT;
+	close(fd);
+	if (!ok)
+		return false;
+	server.manifest = yyjson_read(buf, n, 0);
+	Val *root = yyjson_doc_get_root(server.manifest), *builds = yyjson_obj_get(root, "builds"), *b;
+	if (!valid_json(root) || yyjson_obj_size(root) != 1 || !yyjson_arr_size(builds) ||
+		yyjson_arr_size(builds) > 64)
+		return false;
+	size_t i, len;
+	yyjson_arr_foreach (builds, i, len, b)
+	{
+		const char *id = yyjson_get_str(yyjson_obj_get(b, "id"));
+		if (yyjson_obj_size(b) != 2 || !identifier(id) ||
+			!approved(yyjson_get_str(yyjson_obj_get(b, "path"))))
+			return false;
+		for (size_t j = 0; j < i; j++)
+			if (yyjson_equals_str(yyjson_obj_get(yyjson_arr_get(builds, j), "id"), id))
+				return false;
+	}
+	return true;
+}
+
+static Error launch(Call *c, const char *path)
+{
+	if (!approved(path))
+		return "BUILD_UNAVAILABLE";
+	char arg[420];
+	snprintf(arg, sizeof arg, "host0:/%s", path);
+	char *text = NULL;
+	uint32_t ret;
+	Error e = shell(c, "ld", arg, &text, &ret);
+	if (e)
+		return e;
+	char expected[480];
+	snprintf(expected, sizeof expected, "Load/Start %s UID: 0x%08X", arg, ret);
+	size_t len = strlen(expected);
+	if (strstr(text, "still pending"))
+	{
+		e = "LAUNCH_PENDING";
+		c->unknown = true;
+	}
+	else if (ret > INT32_MAX || strstr(text, "Failed to Load/Start"))
+		e = "PSP_ERROR";
+	else if (strncmp(text, expected, len) ||
+			 (text[len] != '\n' && strncmp(text + len, " Name: ", 7)))
+	{
+		e = "PROTOCOL_ERROR";
+		c->unknown = true;
+	}
+	else
+	{
+		char uid[11];
+		snprintf(uid, sizeof uid, "0x%08X", ret);
+		yyjson_mut_obj_add_strcpy(c->doc, c->data, "uid", uid);
+		yyjson_mut_obj_add_strcpy(c->doc, c->data, "id",
+								  yyjson_get_str(yyjson_obj_get(c->args, "id")));
+	}
+	free(text);
+	return e;
+}
+
+static uint32_t le(const unsigned char *p)
+{
+	return p[0] | (unsigned)p[1] << 8 | (unsigned)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static char *base64(const unsigned char *bytes, size_t n)
+{
+	const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	char *out = malloc((n + 2) / 3 * 4 + 1);
+	if (!out)
+		return NULL;
+	size_t j = 0;
+	for (size_t i = 0; i < n; i += 3)
+	{
+		unsigned x = bytes[i] << 16;
+		if (i + 1 < n)
+			x |= bytes[i + 1] << 8;
+		if (i + 2 < n)
+			x |= bytes[i + 2];
+		out[j++] = alphabet[x >> 18];
+		out[j++] = alphabet[(x >> 12) & 63];
+		out[j++] = i + 1 < n ? alphabet[(x >> 6) & 63] : '=';
+		out[j++] = i + 2 < n ? alphabet[x & 63] : '=';
+	}
+	out[j] = 0;
+	return out;
+}
+
+static Error encode(Call *c, const unsigned char *b)
+{
+	if (memcmp(b, "BM", 2) || le(b + 2) != BMP_SIZE || le(b + 6) || le(b + 10) != 54 ||
+		le(b + 14) != 40 || le(b + 18) != 480 || le(b + 22) != 272 ||
+		le(b + 26) != (24u << 16 | 1) || le(b + 30) || le(b + 34) != PIXELS * 3)
+		return "INVALID_BITMAP";
+	unsigned char *rgb = malloc(PIXELS * 3), *png = NULL;
+	size_t size = 0;
+	if (!rgb)
+		return "OUTPUT_LIMIT";
+	for (int y = 0; y < 272; y++)
+		for (int x = 0; x < 480; x++)
+		{
+			const unsigned char *src = b + 54 + ((271 - y) * 480 + x) * 3;
+			unsigned char *dest = rgb + (y * 480 + x) * 3;
+			dest[0] = src[2];
+			dest[1] = src[1];
+			dest[2] = src[0];
+		}
+	unsigned error = lodepng_encode24(&png, &size, rgb, 480, 272);
+	free(rgb);
+	if (!error && size >= 8 && size <= 1048576 && !memcmp(png, "\211PNG\r\n\032\n", 8))
+		c->image = base64(png, size);
+	free(png);
+	if (!c->image)
+		return "PNG_ERROR";
+	if (now_ms() >= c->deadline)
+		return "REPLY_TIMEOUT";
+	yyjson_mut_obj_add_int(c->doc, c->data, "width", 480);
+	yyjson_mut_obj_add_int(c->doc, c->data, "height", 272);
+	yyjson_mut_obj_add_int(c->doc, c->data, "byteLength", size);
+	yyjson_mut_obj_add_strcpy(c->doc, c->data, "mimeType", "image/png");
+	return NULL;
+}
+
+static Error capture(Call *c, int dir, const char *path)
+{
+	char *text = NULL;
+	uint32_t ret;
+	struct stat st;
+	if (!fstatat(dir, "frame.bmp", &st, AT_SYMLINK_NOFOLLOW) || errno != ENOENT)
+		return "CAPTURE_IO";
+	Error e = shell(c, "scrshot", path, &text, &ret);
+	if (e)
+		return e;
+	if (!strstr(text, "frame_addr ") || strstr(text, "Error") || strstr(text, "Failed"))
+		e = "PSP_ERROR";
+	free(text);
+	if (e)
+		return e;
+	int fd = openat(dir, "frame.bmp", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+	if (fd < 0)
+		return "CAPTURE_IO";
+	unsigned char *bmp = NULL;
+	if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_nlink == 1 && st.st_size == BMP_SIZE)
+		bmp = malloc(BMP_SIZE + 1);
+	size_t n = 0;
+	while (bmp && n < BMP_SIZE + 1)
+	{
+		ssize_t r = read(fd, bmp + n, BMP_SIZE + 1 - n);
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r <= 0)
+		{
+			if (r < 0)
+				n = 0;
+			break;
+		}
+		n += r;
+	}
+	close(fd);
+	e = n == BMP_SIZE ? encode(c, bmp) : "INVALID_BITMAP";
+	free(bmp);
+	return e;
+}
+
+Error hostfs(Call *c)
+{
+	const char *build = NULL;
+	if (c->tool == LAUNCH)
+	{
+		size_t i, n;
+		Val *entry;
+		yyjson_arr_foreach (yyjson_obj_get(yyjson_doc_get_root(server.manifest), "builds"), i, n,
+							entry)
+			if (yyjson_equals_str(yyjson_obj_get(c->args, "id"),
+								  yyjson_get_str(yyjson_obj_get(entry, "id"))))
+				build = yyjson_get_str(yyjson_obj_get(entry, "path"));
+		if (!build)
+			return "INVALID_ARGUMENT";
+	}
+	Error e = sync_shell(c);
+	if (e)
+		return e;
+	char tmp[PATH_MAX], marker[32], path[128];
+	unsigned nonce = random_word();
+	if (!nonce ||
+		snprintf(tmp, sizeof tmp, "%s/psplink-mcp-XXXXXX", server.root) >= (int)sizeof tmp ||
+		!mkdtemp(tmp))
+		return "CAPTURE_IO";
+	snprintf(marker, sizeof marker, "check-%08x", nonce);
+	int dir = open(tmp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+	int fd = dir < 0 ? -1 : openat(dir, marker, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0600);
+	bool owned = fd >= 0, wrote = false;
+	if (!owned)
+	{
+		e = "CAPTURE_IO";
+		goto done;
+	}
+	close(fd);
+	snprintf(path, sizeof path, "host0:/%s/", strrchr(tmp, '/') + 1);
+	char *listing = NULL;
+	uint32_t ret;
+	e = shell(c, "ls", path, &listing, &ret);
+	if (e)
+		goto done;
+	bool found = false;
+	char *save = NULL;
+	if (!strstr(listing, "Could not") && !strstr(listing, "Error"))
+	{
+		for (char *s = strtok_r(listing, "\n", &save); s; s = strtok_r(NULL, "\n", &save))
+		{
+			char *last = strrchr(s, ' ');
+			if (*s == '-' && last && !strcmp(last + 1, marker))
+				found = true;
+		}
+	}
+	free(listing);
+	if (!found)
+		e = "HOST_ROOT_MISMATCH";
+	else if (build)
+		e = launch(c, build);
+	else
+	{
+		strcat(path, "frame.bmp");
+		struct stat st;
+		if (!fstatat(dir, "frame.bmp", &st, AT_SYMLINK_NOFOLLOW) || errno != ENOENT)
+			e = "CAPTURE_IO";
+		else
+		{
+			wrote = true;
+			e = capture(c, dir, path);
+		}
+	}
+done:
+	if (wrote && unlinkat(dir, "frame.bmp", 0) && errno != ENOENT)
+		fprintf(stderr, "Capture cleanup failed\n");
+	if (owned && unlinkat(dir, marker, 0))
+		fprintf(stderr, "Marker cleanup failed\n");
+	if (dir >= 0)
+		close(dir);
+	if (rmdir(tmp))
+		fprintf(stderr, "Private HostFS directory could not be removed\n");
+	return e;
+}
