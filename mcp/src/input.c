@@ -15,10 +15,10 @@ static const struct
 	{"left", PSP_CTRL_LEFT},		 {"right", PSP_CTRL_RIGHT},	  {"ltrigger", PSP_CTRL_LTRIGGER},
 	{"rtrigger", PSP_CTRL_RTRIGGER}, {"start", PSP_CTRL_START},	  {"select", PSP_CTRL_SELECT}};
 
-static int duration(Val *v)
+static int duration(json_t *v)
 {
-	Val *ms = yyjson_obj_get(v, "duration_ms");
-	return ms ? yyjson_get_int(ms) : JOY_DURATION_DEFAULT_MS;
+	json_t *ms = json_object_get(v, "duration_ms");
+	return ms ? json_integer_value(ms) : JOY_DURATION_DEFAULT_MS;
 }
 
 // Once a packet has started, finish its remaining bytes before sending
@@ -60,22 +60,22 @@ static bool packet(unsigned type, unsigned value, int64_t until, bool cleanup)
 	return false;
 }
 
-static Error step(Call *c, Val *v)
+static Error step(Call *c, json_t *v)
 {
 	int ms = duration(v);
-	Val *keys = yyjson_obj_get(v, "buttons");
-	if (yyjson_equals_str(yyjson_obj_get(v, "kind"), "wait"))
+	json_t *keys = json_object_get(v, "buttons");
+	if (string_is(json_object_get(v, "kind"), "wait"))
 	{
 		if (wait_io(-1, 0, now_ms() + ms) < 0)
 			return "CANCELLED";
 		return NULL;
 	}
 	unsigned mask = 0;
-	size_t i, n;
-	Val *key;
-	yyjson_arr_foreach (keys, i, n, key)
+	size_t i;
+	json_t *key;
+	json_array_foreach (keys, i, key)
 		for (size_t j = 0; j < countof(buttons); j++)
-			if (yyjson_equals_str(key, buttons[j].name))
+			if (string_is(key, buttons[j].name))
 				mask |= buttons[j].mask;
 	bool all = c->tool == RELEASE;
 	bool ok = true;
@@ -87,9 +87,10 @@ static Error step(Call *c, Val *v)
 		if (keys)
 			ok = packet(TYPE_BUTTON_DOWN, mask, c->deadline, false);
 		else
-			ok =
-				packet(TYPE_ANALOG_X, yyjson_get_int(yyjson_obj_get(v, "x")), c->deadline, false) &&
-				packet(TYPE_ANALOG_Y, yyjson_get_int(yyjson_obj_get(v, "y")), c->deadline, false);
+			ok = packet(TYPE_ANALOG_X, json_integer_value(json_object_get(v, "x")), c->deadline,
+						false) &&
+				 packet(TYPE_ANALOG_Y, json_integer_value(json_object_get(v, "y")), c->deadline,
+						false);
 		if (ok)
 			ok = wait_io(-1, 0, now_ms() + ms) >= 0;
 	}
@@ -114,10 +115,10 @@ static Error step(Call *c, Val *v)
 
 Error input(Call *c)
 {
-	Val *steps = yyjson_obj_get(c->args, "steps"), *v;
-	size_t i, n;
+	json_t *steps = json_object_get(c->args, "steps"), *v;
+	size_t i;
 	int total = 0;
-	yyjson_arr_foreach (steps, i, n, v)
+	json_array_foreach (steps, i, v)
 		total += duration(v);
 	if (total > 15000)
 		return "INVALID_ARGUMENT";
@@ -126,7 +127,9 @@ Error input(Call *c)
 	if (c->tool != RELEASE)
 	{
 		bool present = false;
-		Error e = diagnostic(c, MODULES, yyjson_mut_obj(c->doc), &present);
+		json_t *modules = json_object();
+		Error e = diagnostic(c, MODULES, modules, &present);
+		json_decref(modules);
 		if (e)
 			return e;
 		if (!present)
@@ -137,11 +140,11 @@ Error input(Call *c)
 		server.joy = connect_channel(ASYNC_USER, c->deadline);
 	if (server.joy < 0)
 		return "BRIDGE_UNREACHABLE";
-	Doc *d = c->doc;
-	Obj *data = c->data;
+
+	json_t *data = c->data;
 	if (steps)
 	{
-		yyjson_arr_foreach (steps, i, n, v)
+		json_array_foreach (steps, i, v)
 		{
 			if (interrupted() || now_ms() >= c->deadline)
 			{
@@ -154,7 +157,7 @@ Error input(Call *c)
 			c->completed++;
 			c->deadline += duration(v);
 		}
-		yyjson_mut_obj_add_int(d, data, "completed", c->completed);
+		json_object_set_new(data, "completed", json_integer(c->completed));
 	}
 	else
 	{
@@ -163,19 +166,18 @@ Error input(Call *c)
 			return e;
 		if (c->tool != RELEASE)
 		{
-			yyjson_mut_obj_add_int(d, data, "duration_ms", duration(c->args));
+			json_object_set_new(data, "duration_ms", json_integer(duration(c->args)));
 			if (c->tool == PRESS)
-				yyjson_mut_obj_add_val(d, data, "buttons",
-									   yyjson_val_mut_copy(d, yyjson_obj_get(c->args, "buttons")));
+				json_object_set(data, "buttons", json_object_get(c->args, "buttons"));
 			else
 			{
-				yyjson_mut_obj_add_int(d, data, "x", yyjson_get_int(yyjson_obj_get(c->args, "x")));
-				yyjson_mut_obj_add_int(d, data, "y", yyjson_get_int(yyjson_obj_get(c->args, "y")));
+				json_object_set(data, "x", json_object_get(c->args, "x"));
+				json_object_set(data, "y", json_object_get(c->args, "y"));
 			}
 		}
 	}
-	yyjson_mut_obj_add_strcpy(d, data, "delivery", "unconfirmed");
-	yyjson_mut_obj_add_bool(d, data, "releaseSent", c->released);
+	json_object_set_new(data, "delivery", json_string("unconfirmed"));
+	json_object_set_new(data, "releaseSent", json_boolean(c->released));
 	return NULL;
 }
 #else

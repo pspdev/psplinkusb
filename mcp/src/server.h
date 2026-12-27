@@ -1,6 +1,6 @@
 #ifndef PSPLINK_SERVER_H
 #define PSPLINK_SERVER_H
-#include "yyjson.h"
+#include <jansson.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -11,10 +11,13 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
-typedef yyjson_val Val;
-typedef yyjson_mut_val Obj;
-typedef yyjson_mut_doc Doc;
 #define countof(x) (sizeof(x) / sizeof((x)[0]))
+
+static inline bool string_is(const json_t *value, const char *s)
+{
+	return s && json_is_string(value) && !strcmp(json_string_value(value), s);
+}
+
 #define LIMIT 65536
 #define SHELL_LIMIT (128 * 1024)
 
@@ -51,7 +54,7 @@ typedef struct
 	int port, timeout, capture;
 	bool input, logs, reset;
 	char *root;
-	yyjson_doc *manifest, *schema;
+	json_t *manifest, *schema;
 	int shell, joy;
 	bool uncertain, lost, joy_lost;
 	Stream streams[2];
@@ -60,9 +63,9 @@ typedef struct
 
 typedef struct
 {
-	Doc *doc;
-	Obj *data;
-	Val *args, *id;
+
+	json_t *data;
+	json_t *args, *id;
 	enum Tool tool;
 	int64_t deadline;
 	bool cancelled, unknown, activated, released;
@@ -84,12 +87,13 @@ void drain_stream(Stream *s);
 void dispatch(const char *line, size_t length);
 void queue_line(char *line, size_t n);
 bool load_schema(void);
-bool valid_json(Val *v);
+bool valid_json(json_t *v);
+json_t *device_string(const char *text);
 bool load_manifest(const char *path);
 unsigned random_word(void);
 Error shell(Call *c, const char *command, const char *arg, char **reply, uint32_t *ret);
 Error sync_shell(Call *c);
-Error diagnostic(Call *c, enum Tool tool, Obj *result, bool *has_joy);
+Error diagnostic(Call *c, enum Tool tool, json_t *result, bool *has_joy);
 Error input(Call *c);
 Error hostfs(Call *c);
 Error logs(Call *c);

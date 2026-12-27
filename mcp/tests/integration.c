@@ -1,6 +1,6 @@
 // Real stdio child and loopback sockets. No running USB bridge required.
 #include "server.h"
-#include "lodepng.h"
+#include <png.h>
 #include <assert.h>
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -12,7 +12,7 @@ static int listeners[5], sh = -1, port;
 static char tmp[] = "/tmp/psplink-mcp-test-XXXXXX", root[128], manifest[128], prx[128];
 static FILE *to, *from;
 static pid_t child;
-static yyjson_doc *doc;
+static json_t *doc;
 static int counter;
 
 static void setup(void)
@@ -109,44 +109,43 @@ static void finish(void)
 	sh = -1;
 }
 
-static Val *response(void)
+static json_t *response(void)
 {
 	char *line = NULL;
 	size_t cap = 0;
 	ssize_t n = getline(&line, &cap, from);
 	assert(n > 0 && line[n - 1] == '\n');
-	yyjson_doc_free(doc);
-	doc = yyjson_read(line, n, 0);
+	json_decref(doc);
+	doc = json_loadb(line, n, JSON_REJECT_DUPLICATES, NULL);
 	free(line);
 	assert(doc);
-	Val *r = yyjson_doc_get_root(doc);
-	assert(yyjson_equals_str(yyjson_obj_get(r, "jsonrpc"), "2.0"));
+	json_t *r = doc;
+	assert(string_is(json_object_get(r, "jsonrpc"), "2.0"));
 	return r;
 }
 
-static Val *result(void)
+static json_t *result(void)
 {
-	Val *r = response();
-	assert(yyjson_get_int(yyjson_obj_get(r, "id")) == 7 && yyjson_obj_get(r, "result"));
-	return yyjson_obj_get(r, "result");
+	json_t *r = response();
+	assert(json_integer_value(json_object_get(r, "id")) == 7 && json_object_get(r, "result"));
+	return json_object_get(r, "result");
 }
 
-static Val *success(void)
+static json_t *success(void)
 {
-	Val *r = result(), *data = yyjson_obj_get(r, "structuredContent");
-	assert(yyjson_is_false(yyjson_obj_get(r, "isError")) &&
-		   yyjson_is_true(yyjson_obj_get(data, "ok")));
+	json_t *r = result(), *data = json_object_get(r, "structuredContent");
+	assert(json_is_false(json_object_get(r, "isError")) &&
+		   json_is_true(json_object_get(data, "ok")));
 	return data;
 }
 
 static void failure(const char *code)
 {
-	Val *r = result();
-	assert(
-		yyjson_is_true(yyjson_obj_get(r, "isError")) &&
-		yyjson_equals_str(
-			yyjson_obj_get(yyjson_obj_get(yyjson_obj_get(r, "structuredContent"), "error"), "code"),
-			code));
+	json_t *r = result();
+	assert(json_is_true(json_object_get(r, "isError")) &&
+		   string_is(json_object_get(
+						 json_object_get(json_object_get(r, "structuredContent"), "error"), "code"),
+					 code));
 }
 
 static void call(const char *name, const char *args)
@@ -164,17 +163,17 @@ static void handshake(int tools)
 		"discover\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/"
 		"protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}\r\n",
 		to);
-	assert(yyjson_equals_str(yyjson_obj_get(yyjson_obj_get(response(), "result"), "resultType"),
-							 "complete"));
+	assert(string_is(json_object_get(json_object_get(response(), "result"), "resultType"),
+					 "complete"));
 	fputs("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"initialize\",\"params\":{\"protocolVersion\":"
 		  "\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}"
 		  "}\n",
 		  to);
-	assert(yyjson_equals_str(yyjson_obj_get(result(), "protocolVersion"), "2025-11-25"));
+	assert(string_is(json_object_get(result(), "protocolVersion"), "2025-11-25"));
 	fputs("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/"
 		  "initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}\n",
 		  to);
-	assert(yyjson_arr_size(yyjson_obj_get(result(), "tools")) == (size_t)tools);
+	assert(json_array_size(json_object_get(result(), "tools")) == (size_t)tools);
 }
 
 static int channel(int i)
@@ -319,9 +318,9 @@ static void picture(bool corrupt)
 		failure("INVALID_BITMAP");
 		return;
 	}
-	Val *r = result(), *image = yyjson_arr_get(yyjson_obj_get(r, "content"), 1);
-	assert(yyjson_equals_str(yyjson_obj_get(image, "mimeType"), "image/png"));
-	const char *s = yyjson_get_str(yyjson_obj_get(image, "data"));
+	json_t *r = result(), *image = json_array_get(json_object_get(r, "content"), 1);
+	assert(string_is(json_object_get(image, "mimeType"), "image/png"));
+	const char *s = json_string_value(json_object_get(image, "data"));
 	assert(s);
 	unsigned char *png = malloc(strlen(s)), *rgb = NULL;
 	assert(png);
@@ -340,9 +339,17 @@ static void picture(bool corrupt)
 			png[n++] = acc >> bits;
 		}
 	}
-	assert(n ==
-		   yyjson_get_uint(yyjson_obj_get(yyjson_obj_get(r, "structuredContent"), "byteLength")));
-	assert(!lodepng_decode24(&rgb, &w, &h, png, n) && w == 480 && h == 272);
+	assert((json_int_t)n == json_integer_value(json_object_get(
+								json_object_get(r, "structuredContent"), "byteLength")));
+	png_image image_info = {.version = PNG_IMAGE_VERSION};
+	assert(png_image_begin_read_from_memory(&image_info, png, n));
+	w = image_info.width;
+	h = image_info.height;
+	assert(w == 480 && h == 272);
+	image_info.format = PNG_FORMAT_RGB;
+	rgb = malloc(PNG_IMAGE_SIZE(image_info));
+	assert(rgb && png_image_finish_read(&image_info, NULL, rgb, 0, NULL));
+	png_image_free(&image_info);
 	static unsigned char expected[480 * 272 * 3], mask[480 * 272];
 	for (unsigned i = 0; i < w * h; i++)
 	{
@@ -379,13 +386,14 @@ static void memory_tests(void)
 {
 	memory_reply("2  | 0x08800000 | 57671680 |    786432 |    524288 | 000F |\r\n"
 				 "3  | 0x88000000 |  3145728 |    716032 |    699648 | 000C |\r\n");
-	Val *info = success();
-	assert(yyjson_get_int(yyjson_obj_get(info, "partitionId")) == 2);
-	assert(yyjson_get_uint(yyjson_obj_get(info, "sizeBytes")) == 57671680);
-	assert(yyjson_get_uint(yyjson_obj_get(info, "totalFreeBytes")) == 786432);
-	assert(yyjson_get_uint(yyjson_obj_get(info, "maxFreeBlockBytes")) == 524288);
+	json_t *info = success();
+	assert(json_integer_value(json_object_get(info, "partitionId")) == 2);
+	assert(json_integer_value(json_object_get(info, "sizeBytes")) == 57671680);
+	assert(json_integer_value(json_object_get(info, "totalFreeBytes")) == 786432);
+	assert(json_integer_value(json_object_get(info, "maxFreeBlockBytes")) == 524288);
 	memory_reply("2  | 0x08800000 | 57671680 | 0 | 0 | 000F |\r\n");
-	assert(yyjson_is_uint(yyjson_obj_get(success(), "maxFreeBlockBytes")));
+	info = success();
+	assert(json_is_integer(json_object_get(info, "maxFreeBlockBytes")));
 	memory_reply("3  | 0x88000000 | 3145728 | 716032 | 699648 | 000C |\r\n");
 	failure("PROTOCOL_ERROR");
 	memory_reply("2  | 0x08800000 | 57671680 | 100 | 200 | 000F |\r\n");
@@ -461,7 +469,7 @@ static void controller(void)
 		assert(poll(&p, 1, 80) == 0);
 		event(fd, 2, 0x4000);
 		counter++;
-		assert(yyjson_equals_str(yyjson_obj_get(success(), "delivery"), "unconfirmed"));
+		assert(string_is(json_object_get(success(), "delivery"), "unconfirmed"));
 		picture(false);
 	}
 	call("sequence", "{\"steps\":[{\"kind\":\"wait\",\"duration_ms\":1},{\"kind\":\"analog\",\"x\":"
@@ -473,7 +481,7 @@ static void controller(void)
 	event(fd, 3, 128);
 	event(fd, 1, 0x4010);
 	event(fd, 2, 0x4010);
-	assert(yyjson_get_int(yyjson_obj_get(success(), "completed")) == 3);
+	assert(json_integer_value(json_object_get(success(), "completed")) == 3);
 	call("analog", "{\"x\":12,\"y\":11,\"duration_ms\":10000}");
 	modules();
 	event(fd, 4, 12);
@@ -481,9 +489,9 @@ static void controller(void)
 	fputs("{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/"
 		  "call\",\"params\":{\"name\":\"psp_status\"}}\n",
 		  to);
-	Val *busy = response();
-	assert(yyjson_get_int(yyjson_obj_get(busy, "id")) == 8 &&
-		   yyjson_is_true(yyjson_obj_get(yyjson_obj_get(busy, "result"), "isError")));
+	json_t *busy = response();
+	assert(json_integer_value(json_object_get(busy, "id")) == 8 &&
+		   json_is_true(json_object_get(json_object_get(busy, "result"), "isError")));
 	fputs("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/"
 		  "cancelled\",\"params\":{\"requestId\":7}}\n",
 		  to);
@@ -503,14 +511,19 @@ int main(void)
 	setup();
 	start(false);
 	handshake(6);
+	fputs("{\"jsonrpc\":\"2.0\",\"id\":9007199254740993,\"method\":\"ping\"}\n", to);
+	assert(json_integer_value(json_object_get(response(), "id")) == INT64_C(9007199254740993));
 	call("reset", "{}");
-	assert(yyjson_get_int(yyjson_obj_get(yyjson_obj_get(response(), "error"), "code")) == -32602);
+	assert(json_integer_value(json_object_get(json_object_get(response(), "error"), "code")) ==
+		   -32602);
 	for (int i = 0; i <= LIMIT; i++)
 		fputc('x', to);
 	fputs("\n", to);
-	assert(yyjson_get_int(yyjson_obj_get(yyjson_obj_get(response(), "error"), "code")) == -32700);
+	assert(json_integer_value(json_object_get(json_object_get(response(), "error"), "code")) ==
+		   -32700);
 	fputs("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"method\":\"ping\"}\n", to);
-	assert(yyjson_get_int(yyjson_obj_get(yyjson_obj_get(response(), "error"), "code")) == -32600);
+	assert(json_integer_value(json_object_get(json_object_get(response(), "error"), "code")) ==
+		   -32600);
 	finish();
 	start(true);
 	handshake(WITH_JOY ? 15 : 11);
@@ -518,10 +531,9 @@ int main(void)
 		  "list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/"
 		  "protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}\n",
 		  to);
-	Val *modern = response();
-	assert(yyjson_equals_str(yyjson_obj_get(modern, "id"), "L") &&
-		   yyjson_equals_str(yyjson_obj_get(yyjson_obj_get(modern, "result"), "cacheScope"),
-							 "private"));
+	json_t *modern = response();
+	assert(string_is(json_object_get(modern, "id"), "L") &&
+		   string_is(json_object_get(json_object_get(modern, "result"), "cacheScope"), "private"));
 	call("status", "{\"command\":\"reset\"}");
 	failure("INVALID_ARGUMENT");
 	call("get_logs", "{\"stream\":\"stdout\",\"cursor\":\"00000001:4\"}");
@@ -533,15 +545,15 @@ int main(void)
 	call("status", "{}");
 	sync_command("ver");
 	reply("PSPLink v3.3.0\r\n", 0);
-	assert(yyjson_equals_str(yyjson_obj_get(success(), "version"), "v3.3.0"));
+	assert(string_is(json_object_get(success(), "version"), "v3.3.0"));
 	call("info", "{}");
 	sync_command("pspver");
 	reply("Version: 6.6.1 (0x06060110)\r\n", 0);
-	assert(yyjson_equals_str(yyjson_obj_get(success(), "firmware"), "6.6.1"));
+	assert(string_is(json_object_get(success(), "firmware"), "6.6.1"));
 	memory_tests();
 	call("list_modules", "{}");
 	modules();
-	assert(yyjson_arr_size(yyjson_obj_get(success(), "modules")) == 2);
+	assert(json_array_size(json_object_get(success(), "modules")) == 2);
 	call("list_threads", "{}");
 	sync_command("thlist");
 	reply("<Thread List (1 entries)>\r\nUID: 0x0447D14D - Name: PspLinkIdle\r\n", 0);
@@ -549,7 +561,7 @@ int main(void)
 	call("get_exceptions", "{}");
 	sync_command("exlist");
 	reply("Exception 0 : EPC 0x08804000, Cause Address load\r\n", 0);
-	assert(yyjson_arr_size(yyjson_obj_get(success(), "exceptions")) == 1);
+	assert(json_array_size(json_object_get(success(), "exceptions")) == 1);
 	picture(false);
 #if WITH_JOY
 	controller();
@@ -567,7 +579,7 @@ int main(void)
 	mapping(true);
 	command("ld");
 	reply("Load/Start host0:/counter.prx UID: 0x00000042\r\n", 66);
-	assert(yyjson_equals_str(yyjson_obj_get(success(), "uid"), "0x00000042"));
+	assert(string_is(json_object_get(success(), "uid"), "0x00000042"));
 	call("launch", "{\"id\":\"counter\"}");
 	mapping(true);
 	command("ld");
@@ -586,13 +598,16 @@ int main(void)
 	int log = channel(2);
 	send_all(log, "rea", 3);
 	send_all(log, "dy\n", 3);
-	Val *data = success();
-	assert(yyjson_is_true(yyjson_obj_get(data, "matched")));
+	json_t *data = success();
+	assert(json_is_true(json_object_get(data, "matched")));
 	char args[128];
 	snprintf(args, sizeof args, "{\"stream\":\"stdout\",\"cursor\":\"%s\"}",
-			 yyjson_get_str(yyjson_obj_get(data, "nextCursor")));
-	call("get_logs", args);
+			 json_string_value(json_object_get(data, "nextCursor")));
+	send_all(log, "A\xff\xc3\xa9!", 5);
+	call("wait_for_output", "{\"stream\":\"stdout\",\"literal\":\"!\",\"timeout_ms\":1000}");
 	success();
+	call("get_logs", args);
+	assert(strstr(json_string_value(json_object_get(success(), "text")), "A?\xc3\xa9!"));
 	close(log);
 	call("reset", "{}");
 	sync_command("reset");
@@ -626,7 +641,7 @@ int main(void)
 	interruption(false);
 	interruption(true);
 #endif
-	yyjson_doc_free(doc);
+	json_decref(doc);
 	for (int i = 0; i < 5; i++)
 		close(listeners[i]);
 	assert(!unlink(prx) && !unlink(manifest) && !rmdir(root) && !rmdir(tmp));

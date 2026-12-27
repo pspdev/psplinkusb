@@ -33,11 +33,11 @@ static bool cursor(const char *text, unsigned *generation, uint64_t *offset)
 Error logs(Call *c)
 {
 	c->phase = "logs";
-	int index = yyjson_equals_str(yyjson_obj_get(c->args, "stream"), "stderr");
+	int index = string_is(json_object_get(c->args, "stream"), "stderr");
 	Stream *s = &server.streams[index];
 	bool wait = c->tool == WAIT_OUTPUT;
-	const char *literal = yyjson_get_str(yyjson_obj_get(c->args, "literal")),
-			   *token = yyjson_get_str(yyjson_obj_get(c->args, "cursor"));
+	const char *literal = json_string_value(json_object_get(c->args, "literal")),
+			   *token = json_string_value(json_object_get(c->args, "cursor"));
 	uint64_t start = 0, dropped = 0;
 	unsigned generation = 0;
 	if (token && !cursor(token, &generation, &start))
@@ -59,10 +59,10 @@ Error logs(Call *c)
 			return "PROTOCOL_ERROR";
 		}
 	}
-	int max = yyjson_get_int(yyjson_obj_get(c->args, "maxBytes"));
+	int max = json_integer_value(json_object_get(c->args, "maxBytes"));
 	if (!max)
 		max = 8192;
-	int timeout = yyjson_get_int(yyjson_obj_get(c->args, "timeout_ms"));
+	int timeout = json_integer_value(json_object_get(c->args, "timeout_ms"));
 	if (!timeout)
 		timeout = 5000;
 	int64_t until = now_ms() + timeout;
@@ -104,10 +104,10 @@ Error logs(Call *c)
 	}
 	char next[40];
 	snprintf(next, sizeof next, "%08x:%" PRIu64, s->generation, start + n);
-	yyjson_mut_obj_add_strcpy(c->doc, c->data, "nextCursor", next);
-	yyjson_mut_obj_add_int(c->doc, c->data, "droppedBytes", dropped);
-	yyjson_mut_obj_add_strcpy(c->doc, c->data, "text", buf);
+	json_object_set_new(c->data, "nextCursor", json_string(next));
+	json_object_set_new(c->data, "droppedBytes", json_integer(dropped));
+	json_object_set_new(c->data, "text", device_string(buf));
 	if (wait)
-		yyjson_mut_obj_add_bool(c->doc, c->data, "matched", found);
+		json_object_set_new(c->data, "matched", json_boolean(found));
 	return NULL;
 }

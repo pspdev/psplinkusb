@@ -1,14 +1,14 @@
 #include "server.h"
 static const char hex[] = "0123456789ABCDEFabcdef";
 
-static void hex_field(Doc *d, Obj *o, const char *key, unsigned value, int width)
+static void hex_field(json_t *o, const char *key, unsigned value, int width)
 {
 	char s[16];
 	snprintf(s, sizeof s, "0x%0*X", width, value);
-	yyjson_mut_obj_add_strcpy(d, o, key, s);
+	json_object_set_new(o, key, json_string(s));
 }
 
-static Error lists(Doc *d, Obj *data, char *text, bool modules, bool *joy)
+static Error lists(json_t *data, char *text, bool modules, bool *joy)
 {
 	char *save = NULL, *line = strtok_r(text, "\n", &save);
 	int end = 0;
@@ -19,8 +19,8 @@ static Error lists(Doc *d, Obj *data, char *text, bool modules, bool *joy)
 		   &reported, &end);
 	if (!end || line[end] || reported > 100)
 		return "PROTOCOL_ERROR";
-	Obj *items = yyjson_mut_arr(d);
-	yyjson_mut_obj_add_val(d, data, modules ? "modules" : "threads", items);
+	json_t *items = json_array();
+	json_object_set_new(data, modules ? "modules" : "threads", items);
 	bool partial = reported == 100;
 	while ((line = strtok_r(NULL, "\n", &save)))
 	{
@@ -47,28 +47,28 @@ static Error lists(Doc *d, Obj *data, char *text, bool modules, bool *joy)
 			if (seen[i] == uid)
 				return "PROTOCOL_ERROR";
 		seen[n++] = uid;
-		Obj *item = yyjson_mut_obj(d);
-		yyjson_mut_arr_append(items, item);
-		hex_field(d, item, "uid", uid, 8);
-		yyjson_mut_obj_add_strcpy(d, item, "name", line + end);
+		json_t *item = json_object();
+		json_array_append_new(items, item);
+		hex_field(item, "uid", uid, 8);
+		json_object_set_new(item, "name", device_string(line + end));
 		if (modules)
-			hex_field(d, item, "attributes", attr, 4);
+			hex_field(item, "attributes", attr, 4);
 		if (joy && !strcmp(line + end, "RemoteJoy"))
 			*joy = true;
 	}
-	yyjson_mut_obj_add_int(d, data, "reportedCount", reported);
-	yyjson_mut_obj_add_bool(d, data, "partial", partial || reported != n);
+	json_object_set_new(data, "reportedCount", json_integer(reported));
+	json_object_set_new(data, "partial", json_boolean(partial || reported != n));
 	if (partial || reported != n)
-		yyjson_mut_obj_add_strcpy(d, data, "warning", "Enumeration may be incomplete");
+		json_object_set_new(data, "warning", json_string("Enumeration may be incomplete"));
 	return NULL;
 }
 
-static Error exceptions(Doc *d, Obj *data, char *text)
+static Error exceptions(json_t *data, char *text)
 {
-	Obj *items = yyjson_mut_arr(d);
-	yyjson_mut_obj_add_val(d, data, "exceptions", items);
+	json_t *items = json_array();
+	json_object_set_new(data, "exceptions", items);
 	bool registered = strcmp(text, "No exception handler registered\n") != 0;
-	yyjson_mut_obj_add_bool(d, data, "handlerRegistered", registered);
+	json_object_set_new(data, "handlerRegistered", json_boolean(registered));
 	if (!registered)
 		return NULL;
 	char *save = NULL;
@@ -81,17 +81,17 @@ static Error exceptions(Doc *d, Obj *data, char *text)
 		if (!end || !s[end] || ++n > 100 || !strstr(s, "EPC 0x") ||
 			strspn(strstr(s, "EPC 0x") + 6, hex) != 8)
 			return "PROTOCOL_ERROR";
-		Obj *item = yyjson_mut_obj(d);
-		yyjson_mut_arr_append(items, item);
-		yyjson_mut_obj_add_int(d, item, "index", i);
-		hex_field(d, item, "epc", epc, 8);
-		yyjson_mut_obj_add_strcpy(d, item, "cause", s + end);
+		json_t *item = json_object();
+		json_array_append_new(items, item);
+		json_object_set_new(item, "index", json_integer(i));
+		hex_field(item, "epc", epc, 8);
+		json_object_set_new(item, "cause", device_string(s + end));
 	}
 	return NULL;
 }
 
 // meminfo 2 can also print partition 3. Only report the user partition.
-static Error memory_info(Doc *d, Obj *data, char *text)
+static Error memory_info(json_t *data, char *text)
 {
 	const char prefix[] = "pid: 2\nMemory Partitions:\n";
 	if (strncmp(text, prefix, sizeof prefix - 1))
@@ -120,14 +120,14 @@ static Error memory_info(Doc *d, Obj *data, char *text)
 	}
 	if (!found)
 		return "PROTOCOL_ERROR";
-	yyjson_mut_obj_add_int(d, data, "partitionId", 2);
-	yyjson_mut_obj_add_uint(d, data, "sizeBytes", size);
-	yyjson_mut_obj_add_uint(d, data, "totalFreeBytes", total);
-	yyjson_mut_obj_add_uint(d, data, "maxFreeBlockBytes", largest);
+	json_object_set_new(data, "partitionId", json_integer(2));
+	json_object_set_new(data, "sizeBytes", json_integer(size));
+	json_object_set_new(data, "totalFreeBytes", json_integer(total));
+	json_object_set_new(data, "maxFreeBlockBytes", json_integer(largest));
 	return NULL;
 }
 
-Error diagnostic(Call *c, enum Tool tool, Obj *data, bool *joy)
+Error diagnostic(Call *c, enum Tool tool, json_t *data, bool *joy)
 {
 	const char *commands[] = {"ver", "pspver", "meminfo", "modlist", "thlist", "exlist"};
 	Error e = sync_shell(c);
@@ -138,13 +138,13 @@ Error diagnostic(Call *c, enum Tool tool, Obj *data, bool *joy)
 	e = shell(c, commands[tool], tool == MEMORY ? "2" : NULL, &s, &ret);
 	if (e)
 		return e;
-	Doc *d = c->doc;
+
 	if (tool == MEMORY)
-		e = memory_info(d, data, s);
+		e = memory_info(data, s);
 	else if (tool == MODULES || tool == THREADS)
-		e = lists(d, data, s, tool == MODULES, joy);
+		e = lists(data, s, tool == MODULES, joy);
 	else if (tool == EXCEPTIONS)
-		e = exceptions(d, data, s);
+		e = exceptions(data, s);
 	else if (tool == STATUS)
 	{
 		s[strcspn(s, "\n")] = 0;
@@ -154,9 +154,9 @@ Error diagnostic(Call *c, enum Tool tool, Obj *data, bool *joy)
 			e = "PROTOCOL_ERROR";
 		else
 		{
-			yyjson_mut_obj_add_strcpy(d, data, "version", s + 8);
-			yyjson_mut_obj_add_bool(d, data, "bridgeConnected", true);
-			yyjson_mut_obj_add_bool(d, data, "shellResponsive", true);
+			json_object_set_new(data, "version", device_string(s + 8));
+			json_object_set_new(data, "bridgeConnected", json_boolean(true));
+			json_object_set_new(data, "shellResponsive", json_boolean(true));
 		}
 	}
 	else
@@ -171,8 +171,8 @@ Error diagnostic(Call *c, enum Tool tool, Obj *data, bool *joy)
 		{
 			char fw[20];
 			snprintf(fw, sizeof fw, "%u.%u.%u", a, b, f);
-			yyjson_mut_obj_add_strcpy(d, data, "firmware", fw);
-			hex_field(d, data, "devkitVersion", rev, 8);
+			json_object_set_new(data, "firmware", json_string(fw));
+			hex_field(data, "devkitVersion", rev, 8);
 		}
 	}
 	free(s);

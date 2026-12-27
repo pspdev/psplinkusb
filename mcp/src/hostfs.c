@@ -1,5 +1,5 @@
 #include "server.h"
-#include "lodepng.h"
+#include <png.h>
 #include <sys/stat.h>
 #include <limits.h>
 #define PIXELS (480 * 272)
@@ -69,20 +69,20 @@ bool load_manifest(const char *path)
 	close(fd);
 	if (!ok)
 		return false;
-	server.manifest = yyjson_read(buf, n, 0);
-	Val *root = yyjson_doc_get_root(server.manifest), *builds = yyjson_obj_get(root, "builds"), *b;
-	if (!valid_json(root) || yyjson_obj_size(root) != 1 || !yyjson_arr_size(builds) ||
-		yyjson_arr_size(builds) > 64)
+	server.manifest = json_loadb(buf, n, JSON_REJECT_DUPLICATES, NULL);
+	json_t *root = server.manifest, *builds = json_object_get(root, "builds"), *b;
+	if (!valid_json(root) || json_object_size(root) != 1 || !json_array_size(builds) ||
+		json_array_size(builds) > 64)
 		return false;
-	size_t i, len;
-	yyjson_arr_foreach (builds, i, len, b)
+	size_t i;
+	json_array_foreach (builds, i, b)
 	{
-		const char *id = yyjson_get_str(yyjson_obj_get(b, "id"));
-		if (yyjson_obj_size(b) != 2 || !identifier(id) ||
-			!approved(yyjson_get_str(yyjson_obj_get(b, "path"))))
+		const char *id = json_string_value(json_object_get(b, "id"));
+		if (json_object_size(b) != 2 || !identifier(id) ||
+			!approved(json_string_value(json_object_get(b, "path"))))
 			return false;
 		for (size_t j = 0; j < i; j++)
-			if (yyjson_equals_str(yyjson_obj_get(yyjson_arr_get(builds, j), "id"), id))
+			if (string_is(json_object_get(json_array_get(builds, j), "id"), id))
 				return false;
 	}
 	return true;
@@ -119,9 +119,9 @@ static Error launch(Call *c, const char *path)
 	{
 		char uid[11];
 		snprintf(uid, sizeof uid, "0x%08X", ret);
-		yyjson_mut_obj_add_strcpy(c->doc, c->data, "uid", uid);
-		yyjson_mut_obj_add_strcpy(c->doc, c->data, "id",
-								  yyjson_get_str(yyjson_obj_get(c->args, "id")));
+		json_object_set_new(c->data, "uid", json_string(uid));
+		json_object_set_new(c->data, "id",
+							json_string(json_string_value(json_object_get(c->args, "id"))));
 	}
 	free(text);
 	return e;
@@ -162,7 +162,7 @@ static Error encode(Call *c, const unsigned char *b)
 		le(b + 26) != (24u << 16 | 1) || le(b + 30) || le(b + 34) != PIXELS * 3)
 		return "INVALID_BITMAP";
 	unsigned char *rgb = malloc(PIXELS * 3), *png = NULL;
-	size_t size = 0;
+	png_alloc_size_t size = 1048576;
 	if (!rgb)
 		return "OUTPUT_LIMIT";
 	for (int y = 0; y < 272; y++)
@@ -174,19 +174,23 @@ static Error encode(Call *c, const unsigned char *b)
 			dest[1] = src[1];
 			dest[2] = src[0];
 		}
-	unsigned error = lodepng_encode24(&png, &size, rgb, 480, 272);
+	png_image image = {
+		.version = PNG_IMAGE_VERSION, .width = 480, .height = 272, .format = PNG_FORMAT_RGB};
+	png = malloc(size);
+	bool encoded = png && png_image_write_to_memory(&image, png, &size, 0, rgb, 0, NULL);
+	png_image_free(&image);
 	free(rgb);
-	if (!error && size >= 8 && size <= 1048576 && !memcmp(png, "\211PNG\r\n\032\n", 8))
+	if (encoded && size >= 8 && size <= 1048576 && !memcmp(png, "\211PNG\r\n\032\n", 8))
 		c->image = base64(png, size);
 	free(png);
 	if (!c->image)
 		return "PNG_ERROR";
 	if (now_ms() >= c->deadline)
 		return "REPLY_TIMEOUT";
-	yyjson_mut_obj_add_int(c->doc, c->data, "width", 480);
-	yyjson_mut_obj_add_int(c->doc, c->data, "height", 272);
-	yyjson_mut_obj_add_int(c->doc, c->data, "byteLength", size);
-	yyjson_mut_obj_add_strcpy(c->doc, c->data, "mimeType", "image/png");
+	json_object_set_new(c->data, "width", json_integer(480));
+	json_object_set_new(c->data, "height", json_integer(272));
+	json_object_set_new(c->data, "byteLength", json_integer(size));
+	json_object_set_new(c->data, "mimeType", json_string("image/png"));
 	return NULL;
 }
 
@@ -236,13 +240,12 @@ Error hostfs(Call *c)
 	const char *build = NULL;
 	if (c->tool == LAUNCH)
 	{
-		size_t i, n;
-		Val *entry;
-		yyjson_arr_foreach (yyjson_obj_get(yyjson_doc_get_root(server.manifest), "builds"), i, n,
-							entry)
-			if (yyjson_equals_str(yyjson_obj_get(c->args, "id"),
-								  yyjson_get_str(yyjson_obj_get(entry, "id"))))
-				build = yyjson_get_str(yyjson_obj_get(entry, "path"));
+		size_t i;
+		json_t *entry;
+		json_array_foreach (json_object_get(server.manifest, "builds"), i, entry)
+			if (string_is(json_object_get(c->args, "id"),
+						  json_string_value(json_object_get(entry, "id"))))
+				build = json_string_value(json_object_get(entry, "path"));
 		if (!build)
 			return "INVALID_ARGUMENT";
 	}

@@ -4,12 +4,12 @@
 static const unsigned char schema[] = {
 #include "schema.inc"
 };
-static Val *definitions;
+static json_t *definitions;
 
 bool load_schema(void)
 {
-	server.schema = yyjson_read((const char *)schema, sizeof schema, 0);
-	definitions = yyjson_doc_get_root(server.schema);
+	server.schema = json_loadb((const char *)schema, sizeof schema, JSON_REJECT_DUPLICATES, NULL);
+	definitions = server.schema;
 	// A reordered descriptor must never silently select a different action.
 	static const char *names[TOOL_COUNT] = {[STATUS] = "psp_status",
 											[INFO] = "psp_info",
@@ -26,45 +26,82 @@ bool load_schema(void)
 											[RESET] = "psp_reset",
 											[LOGS] = "psp_get_logs",
 											[WAIT_OUTPUT] = "psp_wait_for_output"};
-	if (yyjson_arr_size(definitions) != TOOL_COUNT)
+	if (json_array_size(definitions) != TOOL_COUNT)
 		return false;
 	for (size_t i = 0; i < TOOL_COUNT; i++)
 		if (!names[i] ||
-			!yyjson_equals_str(yyjson_obj_get(yyjson_arr_get(definitions, i), "name"), names[i]))
+			!string_is(json_object_get(json_array_get(definitions, i), "name"), names[i]))
 			return false;
 	return true;
 }
 
-// Enforce duplicate-key and length rules before any method lookup.
-static bool check(Val *v, int *budget, int depth)
+// Device names and logs can contain non-UTF-8 bytes or end mid-character.
+// Keep valid UTF-8 intact and replace malformed bytes in the JSON view only.
+json_t *device_string(const char *text)
+{
+	json_t *value = json_string(text);
+	if (value)
+		return value;
+	size_t length = strlen(text);
+	char *copy = malloc(length + 1);
+	if (!copy)
+		return NULL;
+	for (size_t i = 0; i < length;)
+	{
+		unsigned char byte = text[i];
+		if (byte < 128)
+		{
+			copy[i] = text[i];
+			i++;
+			continue;
+		}
+		size_t width = byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
+		json_t *unit = width <= length - i ? json_stringn(text + i, width) : NULL;
+		if (!unit)
+		{
+			copy[i++] = '?';
+			continue;
+		}
+		json_decref(unit);
+		memcpy(copy + i, text + i, width);
+		i += width;
+	}
+	copy[length] = 0;
+	value = json_string(copy);
+	free(copy);
+	return value;
+}
+
+// Jansson rejects duplicates during parsing. Bound the structure before dispatch.
+static bool check(json_t *v, int *budget, int depth)
 {
 	if (--*budget < 0 || depth > 32)
 		return false;
-	size_t i, n;
-	Val *k, *item;
-	if (yyjson_is_str(v))
-		return strlen(yyjson_get_str(v)) == yyjson_get_len(v);
-	if (yyjson_is_arr(v))
+	size_t i;
+	json_t *item;
+	if (json_is_string(v))
+		return strlen(json_string_value(v)) == json_string_length(v);
+	if (json_is_array(v))
 	{
-		yyjson_arr_foreach (v, i, n, item)
+		json_array_foreach (v, i, item)
 			if (!check(item, budget, depth + 1))
 				return false;
 	}
-	if (yyjson_is_obj(v))
+	if (json_is_object(v))
 	{
-		if (yyjson_obj_size(v) > 128)
+		if (json_object_size(v) > 128)
 			return false;
-		yyjson_obj_foreach (v, i, n, k, item)
+		const char *key;
+		json_object_foreach (v, key, item)
 		{
-			if (strlen(yyjson_get_str(k)) != yyjson_get_len(k) ||
-				yyjson_obj_get(v, yyjson_get_str(k)) != item || !check(item, budget, depth + 1))
+			if (!check(item, budget, depth + 1))
 				return false;
 		}
 	}
 	return true;
 }
 
-bool valid_json(Val *v)
+bool valid_json(json_t *v)
 {
 	int budget = 4096;
 	return v && check(v, &budget, 0);
@@ -94,65 +131,67 @@ static bool enabled(int t)
 }
 
 // Only the subset of JSON Schema used by tools.json is supported.
-static bool matches(Val *s, Val *v)
+static bool matches(json_t *s, json_t *v)
 {
-	size_t i, n;
-	Val *k, *a, *type = yyjson_obj_get(s, "type"), *options = yyjson_obj_get(s, "oneOf");
+	size_t i;
+	json_t *k, *a, *type = json_object_get(s, "type"), *options = json_object_get(s, "oneOf");
 	if (options)
 	{
 		int hits = 0;
-		yyjson_arr_foreach (options, i, n, a)
+		json_array_foreach (options, i, a)
 			hits += matches(a, v);
 		return hits == 1;
 	}
-	if (yyjson_equals_str(type, "object"))
+	if (string_is(type, "object"))
 	{
-		if (v && !yyjson_is_obj(v))
+		if (v && !json_is_object(v))
 			return false;
-		yyjson_arr_foreach (yyjson_obj_get(s, "required"), i, n, k)
-			if (!yyjson_obj_get(v, yyjson_get_str(k)))
+		json_array_foreach (json_object_get(s, "required"), i, k)
+			if (!json_object_get(v, json_string_value(k)))
 				return false;
 		if (!v)
 			return true;
-		yyjson_obj_foreach (v, i, n, k, a)
-			if (!matches(yyjson_obj_get(yyjson_obj_get(s, "properties"), yyjson_get_str(k)), a))
+		const char *key;
+		json_object_foreach (v, key, a)
+			if (!matches(json_object_get(json_object_get(s, "properties"), key), a))
 				return false;
 		return true;
 	}
-	if (yyjson_equals_str(type, "integer"))
-		return yyjson_is_uint(v) &&
-			   yyjson_get_uint(v) >= (uint64_t)yyjson_get_int(yyjson_obj_get(s, "minimum")) &&
-			   yyjson_get_uint(v) <= (uint64_t)yyjson_get_int(yyjson_obj_get(s, "maximum"));
-	if (yyjson_equals_str(type, "string"))
+	if (string_is(type, "integer"))
+		return json_is_integer(v) &&
+			   json_integer_value(v) >= json_integer_value(json_object_get(s, "minimum")) &&
+			   json_integer_value(v) <= json_integer_value(json_object_get(s, "maximum"));
+	if (string_is(type, "string"))
 	{
-		if (!yyjson_get_str(v))
+		if (!json_string_value(v))
 			return false;
-		options = yyjson_obj_get(s, "enum");
+		options = json_object_get(s, "enum");
 		if (options)
 		{
-			if (!yyjson_arr_size(options))
+			if (!json_array_size(options))
 				return true; // dynamic build IDs checked against manifest
-			yyjson_arr_foreach (options, i, n, a)
-				if (yyjson_equals_str(v, yyjson_get_str(a)))
+			json_array_foreach (options, i, a)
+				if (string_is(v, json_string_value(a)))
 					return true;
 			return false;
 		}
-		return yyjson_get_len(v) >= (size_t)yyjson_get_int(yyjson_obj_get(s, "minLength")) &&
-			   yyjson_get_len(v) <= (size_t)yyjson_get_int(yyjson_obj_get(s, "maxLength"));
+		return json_string_length(v) >=
+				   (size_t)json_integer_value(json_object_get(s, "minLength")) &&
+			   json_string_length(v) <= (size_t)json_integer_value(json_object_get(s, "maxLength"));
 	}
-	if (yyjson_equals_str(type, "array"))
+	if (string_is(type, "array"))
 	{
-		size_t len = yyjson_arr_size(v);
-		if (len < (size_t)yyjson_get_int(yyjson_obj_get(s, "minItems")) ||
-			len > (size_t)yyjson_get_int(yyjson_obj_get(s, "maxItems")))
+		size_t len = json_array_size(v);
+		if (len < (size_t)json_integer_value(json_object_get(s, "minItems")) ||
+			len > (size_t)json_integer_value(json_object_get(s, "maxItems")))
 			return false;
-		yyjson_arr_foreach (v, i, n, a)
+		json_array_foreach (v, i, a)
 		{
-			if (!matches(yyjson_obj_get(s, "items"), a))
+			if (!matches(json_object_get(s, "items"), a))
 				return false;
-			if (yyjson_obj_get(s, "uniqueItems"))
+			if (json_object_get(s, "uniqueItems"))
 				for (size_t j = 0; j < i; j++)
-					if (yyjson_equals(a, yyjson_arr_get(v, j)))
+					if (json_equal(a, json_array_get(v, j)))
 						return false;
 		}
 		return true;
@@ -160,46 +199,45 @@ static bool matches(Val *s, Val *v)
 	return false;
 }
 
-static Obj *identity(Doc *d)
+static json_t *identity(void)
 {
-	Obj *o = yyjson_mut_obj(d);
-	yyjson_mut_obj_add_strcpy(d, o, "name", "psplink-mcp");
-	yyjson_mut_obj_add_strcpy(d, o, "version", "0.1.0");
+	json_t *o = json_object();
+	json_object_set_new(o, "name", json_string("psplink-mcp"));
+	json_object_set_new(o, "version", json_string("0.1.0"));
 	return o;
 }
 
-static void capabilities(Doc *d, Obj *result)
+static void capabilities(json_t *result)
 {
-	Obj *cap = yyjson_mut_obj(d);
-	yyjson_mut_obj_add_val(d, cap, "tools", yyjson_mut_obj(d));
-	yyjson_mut_obj_add_val(d, result, "capabilities", cap);
+	json_t *cap = json_object();
+	json_object_set_new(cap, "tools", json_object());
+	json_object_set_new(result, "capabilities", cap);
 }
 
-static void list_tools(Doc *d, Obj *result)
+static void list_tools(json_t *result)
 {
-	Obj *tools = yyjson_mut_arr(d);
-	yyjson_mut_obj_add_val(d, result, "tools", tools);
+	json_t *tools = json_array();
+	json_object_set_new(result, "tools", tools);
 	for (int i = 0; i < TOOL_COUNT; i++)
 		if (enabled(i))
 		{
-			Obj *tool = yyjson_val_mut_copy(d, yyjson_arr_get(definitions, i));
+			json_t *tool = json_deep_copy(json_array_get(definitions, i));
 			if (i == LAUNCH)
 			{
-				Obj *ids = tool;
+				json_t *ids = tool;
 				const char *path[] = {"inputSchema", "properties", "id", "enum"};
 				for (size_t j = 0; j < countof(path); j++)
-					ids = yyjson_mut_obj_get(ids, path[j]);
-				Val *build;
-				size_t j, n;
-				yyjson_arr_foreach (yyjson_obj_get(yyjson_doc_get_root(server.manifest), "builds"),
-									j, n, build)
-					yyjson_mut_arr_append(ids, yyjson_val_mut_copy(d, yyjson_obj_get(build, "id")));
+					ids = json_object_get(ids, path[j]);
+				json_t *build;
+				size_t j;
+				json_array_foreach (json_object_get(server.manifest, "builds"), j, build)
+					json_array_append(ids, json_object_get(build, "id"));
 			}
-			yyjson_mut_arr_append(tools, tool);
+			json_array_append_new(tools, tool);
 		}
 }
 
-static Error execute(Call *c, Val *schema_def)
+static Error execute(Call *c, json_t *schema_def)
 {
 	if (!matches(schema_def, c->args))
 		return "INVALID_ARGUMENT";
@@ -243,7 +281,7 @@ static Error execute(Call *c, Val *schema_def)
 			free(text);
 			close_device();
 			if (!e)
-				yyjson_mut_obj_add_strcpy(c->doc, c->data, "state", "submitted");
+				json_object_set_new(c->data, "state", json_string("submitted"));
 		}
 		break;
 	}
@@ -289,136 +327,137 @@ static const char *explain(Error e)
 	return e;
 }
 
-static void tool_result(Call *c, Obj *result, Error e)
+static void tool_result(Call *c, json_t *result, Error e)
 {
-	Doc *d = c->doc;
 	if (e)
 	{
-		c->data = yyjson_mut_obj(d);
-		Obj *error = yyjson_mut_obj(d);
-		yyjson_mut_obj_add_val(d, c->data, "error", error);
-		yyjson_mut_obj_add_strcpy(d, error, "code", e);
-		yyjson_mut_obj_add_strcpy(d, error, "phase", c->phase);
-		yyjson_mut_obj_add_strcpy(d, error, "outcome", c->unknown ? "unknown" : "failed");
-		yyjson_mut_obj_add_bool(d, error, "retrySafe", !c->unknown && c->tool <= EXCEPTIONS);
-		yyjson_mut_obj_add_strcpy(d, error, "message", explain(e));
-		yyjson_mut_obj_add_strcpy(
-			d, error, "recovery",
-			c->unknown
-				? "Check PSP state before issuing further commands. Do not retry automatically."
-				: "Check tool arguments, configuration and exclusive bridge access.");
+		json_decref(c->data);
+		c->data = json_object();
+		json_t *error = json_object();
+		json_object_set_new(c->data, "error", error);
+		json_object_set_new(error, "code", json_string(e));
+		json_object_set_new(error, "phase", json_string(c->phase));
+		json_object_set_new(error, "outcome", json_string(c->unknown ? "unknown" : "failed"));
+		json_object_set_new(error, "retrySafe", json_boolean(!c->unknown && c->tool <= EXCEPTIONS));
+		json_object_set_new(error, "message", json_string(explain(e)));
+		json_object_set_new(
+			error, "recovery",
+			json_string(
+				c->unknown
+					? "Check PSP state before issuing further commands. Do not retry automatically."
+					: "Check tool arguments, configuration and exclusive bridge access."));
 		if (c->activated)
 		{
-			yyjson_mut_obj_add_bool(d, error, "releaseAttempted", true);
-			yyjson_mut_obj_add_bool(d, error, "releaseSent", c->released);
+			json_object_set_new(error, "releaseAttempted", json_boolean(true));
+			json_object_set_new(error, "releaseSent", json_boolean(c->released));
 		}
 		if (c->tool == SEQUENCE)
 		{
-			yyjson_mut_obj_add_int(d, error, "completed", c->completed);
-			yyjson_mut_obj_add_int(d, error, "failedIndex", c->completed);
+			json_object_set_new(error, "completed", json_integer(c->completed));
+			json_object_set_new(error, "failedIndex", json_integer(c->completed));
 		}
 	}
-	yyjson_mut_obj_add_bool(d, c->data, "ok", !e);
-	yyjson_mut_obj_add_bool(d, result, "isError", e != NULL);
-	yyjson_mut_obj_add_val(d, result, "structuredContent", c->data);
-	Obj *content = yyjson_mut_arr(d);
-	yyjson_mut_obj_add_val(d, result, "content", content);
-	Obj *text = yyjson_mut_obj(d);
-	yyjson_mut_arr_append(content, text);
-	yyjson_mut_obj_add_strcpy(d, text, "type", "text");
-	char *json = yyjson_mut_val_write(
-		c->data, YYJSON_WRITE_ALLOW_INVALID_UNICODE | YYJSON_WRITE_ESCAPE_UNICODE, NULL);
+	json_object_set_new(c->data, "ok", json_boolean(!e));
+	json_object_set_new(result, "isError", json_boolean(e != NULL));
+	json_object_set_new(result, "structuredContent", c->data);
+	json_t *content = json_array();
+	json_object_set_new(result, "content", content);
+	json_t *text = json_object();
+	json_array_append_new(content, text);
+	json_object_set_new(text, "type", json_string("text"));
+	char *json = json_dumps(c->data, JSON_COMPACT);
 	if (json)
-		yyjson_mut_obj_add_strcpy(d, text, "text", json);
+		json_object_set_new(text, "text", json_string(json));
 	free(json);
 	if (c->image && !e)
 	{
-		Obj *image = yyjson_mut_obj(d);
-		yyjson_mut_arr_append(content, image);
-		yyjson_mut_obj_add_strcpy(d, image, "type", "image");
-		yyjson_mut_obj_add_strcpy(d, image, "mimeType", "image/png");
-		yyjson_mut_obj_add_strcpy(d, image, "data", c->image);
+		json_t *image = json_object();
+		json_array_append_new(content, image);
+		json_object_set_new(image, "type", json_string("image"));
+		json_object_set_new(image, "mimeType", json_string("image/png"));
+		json_object_set_new(image, "data", json_string(c->image));
 	}
 }
 
-static int method(Doc *d, Obj *result, Val *m, Val *p, Val *id, bool *silent)
+static int method(json_t *result, json_t *m, json_t *p, json_t *id, bool *silent)
 {
-	Val *meta = yyjson_obj_get(p, "_meta"), *rev = yyjson_obj_get(meta, NS "protocolVersion");
+	json_t *meta = json_object_get(p, "_meta"), *rev = json_object_get(meta, NS "protocolVersion");
 	bool modern = rev != NULL;
-	if (p && !yyjson_is_obj(p))
+	if (p && !json_is_object(p))
 		return -32602;
-	if (yyjson_equals_str(m, "initialize"))
+	if (string_is(m, "initialize"))
 	{
-		if (server.legacy || modern || !yyjson_get_str(yyjson_obj_get(p, "protocolVersion")) ||
-			!yyjson_is_obj(yyjson_obj_get(p, "capabilities")) ||
-			!yyjson_get_str(yyjson_obj_get(yyjson_obj_get(p, "clientInfo"), "name")) ||
-			!yyjson_get_str(yyjson_obj_get(yyjson_obj_get(p, "clientInfo"), "version")))
+		if (server.legacy || modern || !json_string_value(json_object_get(p, "protocolVersion")) ||
+			!json_is_object(json_object_get(p, "capabilities")) ||
+			!json_string_value(json_object_get(json_object_get(p, "clientInfo"), "name")) ||
+			!json_string_value(json_object_get(json_object_get(p, "clientInfo"), "version")))
 			return -32602;
 		server.legacy = 1;
-		capabilities(d, result);
-		yyjson_mut_obj_add_val(d, result, "serverInfo", identity(d));
-		yyjson_mut_obj_add_strcpy(d, result, "protocolVersion", "2025-11-25");
+		capabilities(result);
+		json_object_set_new(result, "serverInfo", identity());
+		json_object_set_new(result, "protocolVersion", json_string("2025-11-25"));
 		return 0;
 	}
 	if (modern)
 	{
-		if (!yyjson_get_str(rev))
+		if (!json_string_value(rev))
 			return -32602;
-		if (!yyjson_equals_str(rev, REV))
+		if (!string_is(rev, REV))
 			return -32022;
-		if (!yyjson_is_obj(yyjson_obj_get(meta, NS "clientCapabilities")))
+		if (!json_is_object(json_object_get(meta, NS "clientCapabilities")))
 			return -32602;
-		Obj *info = yyjson_mut_obj(d);
-		yyjson_mut_obj_add_val(d, info, NS "serverInfo", identity(d));
-		yyjson_mut_obj_add_val(d, result, "_meta", info);
-		yyjson_mut_obj_add_strcpy(d, result, "resultType", "complete");
-		if (yyjson_equals_str(m, "server/discover") || yyjson_equals_str(m, "tools/list"))
+		json_t *info = json_object();
+		json_object_set_new(info, NS "serverInfo", identity());
+		json_object_set_new(result, "_meta", info);
+		json_object_set_new(result, "resultType", json_string("complete"));
+		if (string_is(m, "server/discover") || string_is(m, "tools/list"))
 		{
-			yyjson_mut_obj_add_int(d, result, "ttlMs", 0);
-			yyjson_mut_obj_add_strcpy(d, result, "cacheScope", "private");
+			json_object_set_new(result, "ttlMs", json_integer(0));
+			json_object_set_new(result, "cacheScope", json_string("private"));
 		}
-		if (yyjson_equals_str(m, "server/discover"))
+		if (string_is(m, "server/discover"))
 		{
-			Obj *versions = yyjson_mut_arr(d);
-			yyjson_mut_arr_append(versions, yyjson_mut_str(d, REV));
-			yyjson_mut_arr_append(versions, yyjson_mut_str(d, "2025-11-25"));
-			yyjson_mut_obj_add_val(d, result, "supportedVersions", versions);
-			capabilities(d, result);
+			json_t *versions = json_array();
+			json_array_append_new(versions, json_string(REV));
+			json_array_append_new(versions, json_string("2025-11-25"));
+			json_object_set_new(result, "supportedVersions", versions);
+			capabilities(result);
 			return 0;
 		}
 	}
 	else
 	{
-		if (yyjson_equals_str(m, "ping") && server.legacy)
+		if (string_is(m, "ping") && server.legacy)
 			return 0;
 		if (server.legacy != 2)
 			return -32602;
 	}
-	if (yyjson_equals_str(m, "tools/list"))
+	if (string_is(m, "tools/list"))
 	{
-		if (yyjson_obj_get(p, "cursor"))
+		if (json_object_get(p, "cursor"))
 			return -32602;
-		list_tools(d, result);
+		list_tools(result);
 		return 0;
 	}
-	if (!yyjson_equals_str(m, "tools/call"))
+	if (!string_is(m, "tools/call"))
 		return -32601;
-	Val *name = yyjson_obj_get(p, "name");
+	json_t *name = json_object_get(p, "name");
 	for (int i = 0; i < TOOL_COUNT; i++)
 	{
-		Val *def = yyjson_arr_get(definitions, i);
-		if (!enabled(i) || !yyjson_equals_str(name, yyjson_get_str(yyjson_obj_get(def, "name"))))
+		json_t *def = json_array_get(definitions, i);
+		if (!enabled(i) || !string_is(name, json_string_value(json_object_get(def, "name"))))
 			continue;
-		Call c = {.doc = d,
-				  .data = yyjson_mut_obj(d),
-				  .args = yyjson_obj_get(p, "arguments"),
+		Call c = {.data = json_object(),
+				  .args = json_object_get(p, "arguments"),
 				  .id = id,
 				  .tool = i,
 				  .phase = "validate"};
-		Error e = execute(&c, yyjson_obj_get(def, "inputSchema"));
+		Error e = execute(&c, json_object_get(def, "inputSchema"));
 		*silent = c.cancelled;
 		if (!*silent)
 			tool_result(&c, result, e);
+		else
+			json_decref(c.data);
 		free(c.image);
 		return 0;
 	}
@@ -427,72 +466,72 @@ static int method(Doc *d, Obj *result, Val *m, Val *p, Val *id, bool *silent)
 
 void dispatch(const char *line, size_t length)
 {
-	yyjson_doc *request = yyjson_read(line, length, 0);
-	Val *r = yyjson_doc_get_root(request), *m = yyjson_obj_get(r, "method"),
-		*p = yyjson_obj_get(r, "params"), *id = yyjson_obj_get(r, "id");
-	bool valid_id = yyjson_get_str(id) || yyjson_is_int(id);
+	json_error_t parse_error = {0};
+	json_t *request =
+		json_loadb(line, length, JSON_REJECT_DUPLICATES | JSON_DECODE_ANY, &parse_error);
+	json_t *r = request, *m = json_object_get(r, "method"), *p = json_object_get(r, "params"),
+		   *id = json_object_get(r, "id");
+	bool valid_id = json_string_value(id) || json_is_integer(id);
 	int code = 0;
 	bool silent = false;
-	Doc *d = yyjson_mut_doc_new(NULL);
-	Obj *reply = yyjson_mut_obj(d), *result = yyjson_mut_obj(d);
+
+	json_t *reply = json_object(), *result = json_object();
 	if (!request)
-		code = -32700;
-	else if (!valid_json(r) || !yyjson_equals_str(yyjson_obj_get(r, "jsonrpc"), "2.0") ||
-			 !yyjson_get_str(m) || (id && !valid_id))
+		code = json_error_code(&parse_error) == json_error_duplicate_key ? -32600 : -32700;
+	else if (!valid_json(r) || !string_is(json_object_get(r, "jsonrpc"), "2.0") ||
+			 !json_string_value(m) || (id && !valid_id))
 	{
-		if (!m && (yyjson_obj_get(r, "result") || yyjson_obj_get(r, "error")))
+		if (!m && (json_object_get(r, "result") || json_object_get(r, "error")))
 			goto done;
 		code = -32600;
 	}
 	else if (!id)
 	{
-		if (yyjson_equals_str(m, "notifications/initialized") && server.legacy == 1 &&
-			(!p || yyjson_is_obj(p)))
+		if (string_is(m, "notifications/initialized") && server.legacy == 1 &&
+			(!p || json_is_object(p)))
 			server.legacy = 2;
-		if (yyjson_equals_str(m, "notifications/cancelled") && active &&
-			yyjson_equals(yyjson_obj_get(p, "requestId"), active->id))
+		if (string_is(m, "notifications/cancelled") && active &&
+			json_equal(json_object_get(p, "requestId"), active->id))
 			active->cancelled = true;
 		goto done;
 	}
-	else if (active && yyjson_equals(id, active->id))
+	else if (active && json_equal(id, active->id))
 		goto done;
 	else
-		code = method(d, result, m, p, id, &silent);
+		code = method(result, m, p, id, &silent);
 	if (silent)
 		goto done;
-	yyjson_mut_obj_add_strcpy(d, reply, "jsonrpc", "2.0");
-	yyjson_mut_obj_add_val(d, reply, "id",
-						   valid_id ? yyjson_val_mut_copy(d, id) : yyjson_mut_null(d));
+	json_object_set_new(reply, "jsonrpc", json_string("2.0"));
+	json_object_set(reply, "id", valid_id ? id : json_null());
 	if (code)
 	{
-		Obj *err = yyjson_mut_obj(d);
-		yyjson_mut_obj_add_val(d, reply, "error", err);
-		yyjson_mut_obj_add_int(d, err, "code", code);
-		yyjson_mut_obj_add_strcpy(d, err, "message",
-								  code == -32700   ? "Parse error"
-								  : code == -32600 ? "Invalid request"
-								  : code == -32601 ? "Method not found"
-								  : code == -32022 ? "Unsupported protocol version"
-												   : "Invalid parameters or unavailable tool");
+		json_t *err = json_object();
+		json_object_set_new(reply, "error", err);
+		json_object_set_new(err, "code", json_integer(code));
+		json_object_set_new(err, "message",
+							json_string(code == -32700	 ? "Parse error"
+										: code == -32600 ? "Invalid request"
+										: code == -32601 ? "Method not found"
+										: code == -32022
+											? "Unsupported protocol version"
+											: "Invalid parameters or unavailable tool"));
 		if (code == -32022)
 		{
-			Obj *data = yyjson_mut_obj(d), *versions = yyjson_mut_arr(d);
-			yyjson_mut_obj_add_val(d, err, "data", data);
-			yyjson_mut_obj_add_val(d, data, "requested",
-								   yyjson_val_mut_copy(d, yyjson_obj_get(yyjson_obj_get(p, "_meta"),
-																		 NS "protocolVersion")));
-			yyjson_mut_arr_append(versions, yyjson_mut_str(d, REV));
-			yyjson_mut_obj_add_val(d, data, "supported", versions);
+			json_t *data = json_object(), *versions = json_array();
+			json_object_set_new(err, "data", data);
+			json_object_set(data, "requested",
+							json_object_get(json_object_get(p, "_meta"), NS "protocolVersion"));
+			json_array_append_new(versions, json_string(REV));
+			json_object_set_new(data, "supported", versions);
 		}
 	}
 	else
-		yyjson_mut_obj_add_val(d, reply, "result", result);
-	size_t n = 0;
-	char *out = yyjson_mut_val_write(
-		reply, YYJSON_WRITE_ALLOW_INVALID_UNICODE | YYJSON_WRITE_ESCAPE_UNICODE, &n);
-	queue_line(out, n);
+		json_object_set(reply, "result", result);
+	char *out = json_dumps(reply, JSON_COMPACT);
+	queue_line(out, out ? strlen(out) : 0);
 	free(out);
 done:
-	yyjson_mut_doc_free(d);
-	yyjson_doc_free(request);
+	json_decref(result);
+	json_decref(reply);
+	json_decref(request);
 }

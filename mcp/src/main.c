@@ -329,8 +329,8 @@ int main(int argc, char **argv)
 	while (!stopping)
 		wait_io(-1, 0, now_ms() + 250);
 	close_device();
-	yyjson_doc_free(server.schema);
-	yyjson_doc_free(server.manifest);
+	json_decref(server.schema);
+	json_decref(server.manifest);
 	free(server.root);
 	return 0;
 }

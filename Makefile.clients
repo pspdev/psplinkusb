@@ -35,6 +35,6 @@ mcp-source:
 	cp usbhostfs/usbasync.h release/pc/usbhostfs/
 	cp tools/remotejoy/remotejoy.h release/pc/tools/remotejoy/
 	cp mcp/README.md mcp/Makefile mcp/tools.json release/pc/mcp/
-	cp -R mcp/src mcp/vendor release/pc/mcp/
+	cp -R mcp/src release/pc/mcp/
 	cp mcp/tests/integration.c release/pc/mcp/tests/
 	cp mcp/tests/psp/Makefile mcp/tests/psp/main.c release/pc/mcp/tests/psp/

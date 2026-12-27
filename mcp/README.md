@@ -6,6 +6,18 @@
 
 ## Build and test
 
+Install the host development packages for Jansson 2.11 or later and libpng 1.6 with simplified read/write support. The Makefile uses `pkg-config` to locate both libraries. Only the optional MCP tool needs these packages.
+
+| Host | Install |
+| --- | --- |
+| macOS | `brew install pkgconf jansson libpng` |
+| Debian / Ubuntu | `sudo apt install pkg-config libjansson-dev libpng-dev` |
+| Fedora | `sudo dnf install pkgconf-pkg-config jansson-devel libpng-devel` |
+| Alpine | `apk add pkgconf jansson-dev libpng-dev` |
+| Cygwin | Select `pkg-config`, `libjansson-devel` and `libpng-devel` in setup |
+
+Run `pkg-config --modversion jansson libpng` to verify detection. For a nonstandard installation, add the host library directory containing the .pc files to `PKG_CONFIG_PATH`. When copying the executable to another machine, install the corresponding runtime libraries there too.
+
 From the repository root with a POSIX host C compiler, make, awk and od, run
 
 ```sh
@@ -13,7 +25,7 @@ make -C mcp check
 make -C mcp install PREFIX=/absolute/toolchain
 ```
 
-With a PSPSDK installation, the defaults use `psp-config`. Otherwise pass `PSPSDK_CTRL_DIR=/absolute/pspsdk/src/ctrl` for the controller constants or `WITH_JOY=0` to omit input support. Vendored [dependencies](vendor/README.md) build offline. The optional targets in Makefile.clients are `mcp`, `check-mcp`, `install-mcp`, `clean-mcp` and `mcp-source`. The latter stages sources under release/pc for a standalone `make -C release/pc/mcp check`. Regular PSP and client builds remain independent.
+With a PSPSDK installation, the defaults use `psp-config`. Otherwise pass `PSPSDK_CTRL_DIR=/absolute/pspsdk/src/ctrl` for the controller constants or `WITH_JOY=0` to omit input support. The optional targets in Makefile.clients are `mcp`, `check-mcp`, `install-mcp`, `clean-mcp` and `mcp-source`. The latter stages sources under release/pc for a standalone `make -C release/pc/mcp check`. Regular PSP and client builds remain independent.
 
 `check` launches the executable over pipes against ephemeral loopback listeners. It validates protocol responses, malformed requests, framing, stale replies, launch outcomes, log cursors, capture errors, every decoded RGB pixel and, with input enabled, timing and release during cancellation, SIGTERM and EOF. It never uses the operator’s bridge. Run `MCP_SOAK=1 make -C mcp check` with controller support for 100 press and capture iterations.
 
@@ -88,6 +100,6 @@ Start with `psp_get_logs` and `{"stream":"stdout"}` before triggering output. Ea
 
 ## Transport and recovery
 
-The server handles [2026-07-28 discovery](https://modelcontextprotocol.io/specification/2026-07-28) and [2025-11-25 initialization](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle). Send one UTF-8 JSON-RPC object per line, up to 64 KiB. Responses include text and structured data, plus image content for captures. Inspect `isError` and `structuredContent.error`. Overlapping device calls return DEVICE_BUSY. Cancellation uses `notifications/cancelled` with the original request ID. Close stdin to stop.
+The server handles [2026-07-28 discovery](https://modelcontextprotocol.io/specification/2026-07-28) and [2025-11-25 initialization](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle). Send one UTF-8 JSON-RPC object per line, up to 64 KiB. Use string IDs or signed 64-bit integer IDs. Responses include text and structured data, plus image content for captures. Inspect `isError` and `structuredContent.error`. Overlapping device calls return DEVICE_BUSY. Cancellation uses `notifications/cancelled` with the original request ID. Close stdin to stop.
 
 The shell channel uses a fresh internal calc literal before each transaction to distinguish a responsive PSP from stale prompt records. A silent USB connection can still accept TCP writes. The marker cannot authenticate a bridge or protect against concurrent clients. After SESSION_UNCERTAIN, close the client and confirm a clean PSPLink session before reconnecting. A partially sent shell command may require restarting PSPLink. No automatic reconnect loop, keepalive, launch retry or bridge management runs in the background.
