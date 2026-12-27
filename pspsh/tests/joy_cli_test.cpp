@@ -1,4 +1,4 @@
-/* End-to-end pspsh -e RemoteJoy smoke test with a mock USBHostFS bridge. */
+/* End-to-end pspsh command and RemoteJoy tests with a mock USBHostFS bridge. */
 #include "../../tools/remotejoy/remotejoy.h"
 #include "../../usbhostfs/usbasync.h"
 #include "../../psplink/shellcmd.h"
@@ -85,7 +85,7 @@ static void listen_bridge(int *shell, int *remote, unsigned short *port)
 }
 
 static pid_t start_cli(const char *binary, int shell, int remote, unsigned short port,
-		const char *command, const char *script)
+		const char *command, const char *script, const char *timeout = NULL)
 {
 	char port_text[16];
 	snprintf(port_text, sizeof(port_text), "%u", port);
@@ -95,7 +95,12 @@ static pid_t start_cli(const char *binary, int shell, int remote, unsigned short
 	{
 		close(shell);
 		close(remote);
-		if(script)
+		if(timeout)
+		{
+			execl(binary, binary, "-n", "-i", "127.0.0.1", "-p", port_text,
+				"--timeout", timeout, "-e", command, (char *)NULL);
+		}
+		else if(script)
 		{
 			execl(binary, binary, "-n", "-i", "127.0.0.1",
 				"-p", port_text, script, (char *)NULL);
@@ -110,13 +115,21 @@ static pid_t start_cli(const char *binary, int shell, int remote, unsigned short
 	return child;
 }
 
+static void read_command(int fd)
+{
+	char byte;
+	do
+	{
+		assert(read(fd, &byte, 1) == 1);
+	} while(byte != 1);
+}
+
 static int accept_shell(int shell)
 {
 	int shell_client = accept(shell, NULL, NULL);
 	assert(shell_client >= 0);
-	char packet[256];
 	const unsigned char success[] = { SHELL_CMD_BEGIN, SHELL_CMD_SUCCESS, '0', SHELL_CMD_END };
-	assert(read(shell_client, packet, sizeof(packet)) > 0);
+	read_command(shell_client);
 	assert(write(shell_client, success, sizeof(success)) == (ssize_t)sizeof(success));
 	return shell_client;
 }
@@ -126,6 +139,53 @@ static void expect_exit(pid_t child, int expected)
 	int status;
 	assert(waitpid(child, &status, 0) == child);
 	assert(WIFEXITED(status) && WEXITSTATUS(status) == expected);
+}
+
+static void test_reply(const char *binary, int expected)
+{
+	unsigned short port;
+	int shell = listen_on(0, &port);
+	assert(shell >= 0);
+	pid_t child = start_cli(binary, shell, -1, port, "thlist", NULL, "250");
+	int client = accept_shell(shell);
+	read_command(client);
+	if(expected == 2)
+	{
+		/* A disconnect after a successful initial cd must not inherit its status. */
+		close(client);
+		client = -1;
+	}
+	else if(expected == 124)
+	{
+		/* Intermediate output does not complete the command. */
+		const unsigned char text[] = { SHELL_CMD_BEGIN, 'x', SHELL_CMD_END };
+		assert(write(client, text, sizeof(text)) == (ssize_t)sizeof(text));
+	}
+	else
+	{
+		unsigned char reply[] = { SHELL_CMD_BEGIN, SHELL_CMD_SUCCESS, '0', SHELL_CMD_END };
+		if(expected == 1)
+			reply[1] = SHELL_CMD_ERROR;
+		assert(write(client, reply, sizeof(reply)) == (ssize_t)sizeof(reply));
+	}
+	expect_exit(child, expected);
+	if(client >= 0)
+		close(client);
+	close(shell);
+}
+
+static void test_initial_timeout(const char *binary)
+{
+	unsigned short port;
+	int shell = listen_on(0, &port);
+	assert(shell >= 0);
+	pid_t child = start_cli(binary, shell, -1, port, "thlist", NULL, "100");
+	int client = accept(shell, NULL, NULL);
+	assert(client >= 0);
+	read_command(client);
+	expect_exit(child, 124);
+	close(client);
+	close(shell);
 }
 
 static void test_one_shot(const char *binary)
@@ -207,11 +267,17 @@ int main(int argc, char **argv)
 {
 	assert(argc == 2);
 	alarm(15);
+	test_initial_timeout(argv[1]);
+	test_reply(argv[1], 0);
+	test_reply(argv[1], 1);
+	test_reply(argv[1], 2);
+	test_reply(argv[1], 124);
+	test_invalid(argv[1], "thlist \"unterminated", NULL);
 	test_one_shot(argv[1]);
 	test_invalid(argv[1], "joy press home", NULL);
 	test_invalid(argv[1], "joy", NULL);
 	test_script(argv[1]);
 	alarm(0);
-	puts("pspsh RemoteJoy CLI and script integration tests passed");
+	puts("pspsh CLI, RemoteJoy and script integration tests passed");
 	return 0;
 }

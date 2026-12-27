@@ -11,6 +11,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <getopt.h>
+#include <stdint.h>
+#include <time.h>
 #include <stdlib.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -39,6 +42,23 @@
 #define HISTORY_FILE ".pspsh.hist"
 #define DEFAULT_IP     "localhost"
 
+enum ExitStatus
+{
+	TRANSPORT_ERROR = 2,
+	REPLY_TIMEOUT = 124
+};
+
+static int64_t monotonic_ms()
+{
+	struct timespec now;
+	if(clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+	{
+		perror("clock_gettime");
+		return -1;
+	}
+	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
 struct Args
 {
 	const char *ip;
@@ -52,6 +72,7 @@ struct Args
 	int sargc;
 	char **sargv;
 	int notty;
+	int timeout_ms;
 };
 
 struct GlobalContext
@@ -73,6 +94,7 @@ struct GlobalContext
 	char **sargv;
 	int  sargc;
 	int  lasterr;
+	int64_t deadline;
 	FILE *fstdout;
 	FILE *fstderr;
 	int asmmode;
@@ -165,6 +187,8 @@ int fixed_write(int s, const void *buf, int len)
 		int ret;
 
 		ret = write(s, (const char*) buf+written, len-written);
+		if(ret == 0)
+			return -1;
 		if(ret < 0)
 		{
 			if(errno != EINTR)
@@ -183,6 +207,13 @@ int fixed_write(int s, const void *buf, int len)
 	return written;
 }
 
+static int fail_command(int status)
+{
+	g_context.lasterr = status;
+	g_context.exit = 1;
+	return -1;
+}
+
 int execute_line(const char *buf)
 {
 	char args[4096];
@@ -198,6 +229,10 @@ int execute_line(const char *buf)
 		char redir[PATH_MAX];
 		int  type;
 		int binlen = parse_cli(buf, args, &argc, argv, 16, g_context.sargc, g_context.sargv, &type, redir);
+		if(!binlen && g_context.args.script && buf[strspn(buf, " \t\r\n")])
+		{
+			return fail_command(1);
+		}
 		if((binlen > 0) && (args[0] != '#'))
 		{
 			if(strchr(argv[0], '.') || strchr(argv[0], '/'))
@@ -216,6 +251,10 @@ int execute_line(const char *buf)
 					if(cmd->min_args > (argc-1))
 					{
 						help_cmd(argc, argv);
+						if(g_context.args.script)
+						{
+							return fail_command(1);
+						}
 						return 0;
 					}
 					else
@@ -249,16 +288,23 @@ int execute_line(const char *buf)
 
 				if(g_context.fredir == NULL)
 				{
-					fprintf(stderr, "Warning: Could not open file %s\n", redir);
+					fprintf(stderr, "Could not open file %s\n", redir);
+					if(g_context.args.script)
+						return fail_command(1);
 				}
 			}
 
 			len = fixed_write(g_context.sock, args, binlen);
 			if(len < 0)
+				return fail_command(TRANSPORT_ERROR);
+			if(g_context.args.timeout_ms)
 			{
-				close(g_context.sock);
-				g_context.sock = -1;
-				return -1;
+				int64_t now = monotonic_ms();
+				if(now < 0)
+				{
+					return fail_command(TRANSPORT_ERROR);
+				}
+				g_context.deadline = now + g_context.args.timeout_ms;
 			}
 			strcpy(g_context.currcmd, args);
 			ret = 1;
@@ -406,7 +452,7 @@ int execute_script_line(void)
 		while(g_context.fscript && fgets(line, sizeof(line), g_context.fscript))
 		{
 			int ret = execute_line(line);
-			if(ret < 0)
+			if(ret < 0 || g_context.exit)
 			{
 				return -1;
 			}
@@ -1154,7 +1200,11 @@ int parse_args(int argc, char **argv, struct Args *args)
 		int ch;
 		int error = 0;
 
-		ch = getopt(argc, argv, "nsrvp:h:i:e:");
+		static const struct option options[] = {
+			{ "timeout", required_argument, NULL, 't' },
+			{ NULL, 0, NULL, 0 }
+		};
+		ch = getopt_long(argc, argv, "nsrvp:h:i:e:t:", options, NULL);
 		if(ch < 0)
 		{
 			break;
@@ -1162,6 +1212,19 @@ int parse_args(int argc, char **argv, struct Args *args)
 
 		switch(ch)
 		{
+			case 't':
+			{
+				char *end;
+				errno = 0;
+				long value = strtol(optarg, &end, 10);
+				if(errno || end == optarg || *end || value < 0 || value > INT_MAX)
+				{
+					fprintf(stderr, "Invalid timeout: %s\n", optarg);
+					return 0;
+				}
+				args->timeout_ms = (int)value;
+				break;
+			}
 			case 'p': args->port = atoi(optarg);
 					  break;
 			case 'h': args->hist = optarg;
@@ -1170,10 +1233,16 @@ int parse_args(int argc, char **argv, struct Args *args)
 					  break;
 			case 'i': args->ip = optarg;
 					  break;
-			case 'e': snprintf(args->exec, sizeof(args->exec), "%s", optarg);
-					  args->script = 1;
-					  args->notty = 1;
-					  break;
+			case 'e':
+				if(!*optarg || strlen(optarg) >= sizeof(args->exec))
+				{
+					fprintf(stderr, "Empty or oversized command\n");
+					return 0;
+				}
+				strcpy(args->exec, optarg);
+				args->script = 1;
+				args->notty = 1;
+				break;
 			case 's': dump_symlinks(0);
 					  exit(0);
 					  break;
@@ -1220,6 +1289,7 @@ void print_help(void)
 	fprintf(stderr, "-i ipaddr   : Specify the IP address to connect to\n");
 	fprintf(stderr, "-p port     : Specify the port number\n");
 	fprintf(stderr, "-h history  : Specify the history file (default ~/%s)\n", HISTORY_FILE);
+	fprintf(stderr, "-t, --timeout ms : Maximum wait per shell reply (0 = unlimited)\n");
 	fprintf(stderr, "-e cmd      : Execute a command and exit\n");
 	fprintf(stderr, "-n          : Do not connect up the tty (stdin/stdout/stderr)\n");
 	fprintf(stderr, "-v          : Verbose mode\n");
@@ -1448,6 +1518,7 @@ int process_cmd(const unsigned char *str)
 		{
 			char prompt[PATH_MAX];
 
+			g_context.deadline = 0;
 			if(*str == SHELL_CMD_ERROR)
 			{
 				/* If there was a command then print the help */
@@ -1498,7 +1569,7 @@ int process_cmd(const unsigned char *str)
 			}
 
 			/* Only restore if there is no pending script and we didn't execute a line */
-			if((execute_script_line() <= 0) && (g_context.args.script == 0))
+			if(!g_context.exit && (execute_script_line() <= 0) && (g_context.args.script == 0))
 			{
 				if(g_context.asmmode)
 				{
@@ -1577,7 +1648,10 @@ int read_socket(int sock)
 	unsigned char *curr;
 	int len;
 
-	len = read(sock, buf, sizeof(buf)-1);
+	do
+	{
+		len = read(sock, buf, sizeof(buf)-1);
+	} while(len < 0 && errno == EINTR);
 	if(len < 0)
 	{
 		perror("read");
@@ -1608,6 +1682,8 @@ int read_socket(int sock)
 				/* Found a command, process */
 				process_cmd(linebuf);
 				pos = 0;
+				if(g_context.exit)
+					break;
 			}
 		}
 		else
@@ -1911,7 +1987,7 @@ int shell(void)
 
 	if((g_context.sock = connect_to(g_context.args.ip, g_context.args.port)) < 0)
 	{
-		return 1;
+		return TRANSPORT_ERROR;
 	}
 
 	if(g_context.args.notty == 0)
@@ -1949,8 +2025,25 @@ int shell(void)
 	{
 		int ret;
 
+		/* Output and interrupted waits must not extend a command's deadline. */
+		struct timeval tv, *wait = NULL;
+		if(g_context.deadline)
+		{
+			int64_t now = monotonic_ms();
+			if(now < 0)
+				return TRANSPORT_ERROR;
+			int64_t left = g_context.deadline - now;
+			if(left <= 0)
+			{
+				fprintf(stderr, "Timed out waiting for %s reply\n", g_context.currcmd);
+				return REPLY_TIMEOUT;
+			}
+			tv.tv_sec = left / 1000;
+			tv.tv_usec = (left % 1000) * 1000;
+			wait = &tv;
+		}
 		readset = g_context.readsave;
-		ret = select(FD_SETSIZE, &readset, NULL, NULL, NULL);
+		ret = select(FD_SETSIZE, &readset, NULL, NULL, wait);
 		if(ret < 0)
 		{
 			if(errno == EINTR)
@@ -1959,7 +2052,7 @@ int shell(void)
 			}
 
 			perror("select");
-			break;
+			return TRANSPORT_ERROR;
 		}
 		else if(ret == 0)
 		{
@@ -1980,8 +2073,8 @@ int shell(void)
 				/* Do read */
 				if(read_socket(g_context.sock) < 0)
 				{
-					close(g_context.sock);
-					g_context.sock = -1;
+					fprintf(stderr, "Shell connection lost\n");
+					g_context.lasterr = TRANSPORT_ERROR;
 					break;
 				}
 			}
@@ -2021,7 +2114,6 @@ int shell(void)
 	if(!g_context.args.script)
 	{
 		write_history(g_context.history_file);
-		rl_callback_handler_remove();
 	}
 
 	return 0;
@@ -2109,7 +2201,9 @@ int main(int argc, char **argv)
 	if(parse_args(argc, argv, &g_context.args))
 	{
 		build_histfile();
-		if(shell() == 0)
+		signal(SIGPIPE, SIG_IGN);
+		ret = shell();
+		if(ret == 0)
 		{
 			ret = g_context.lasterr;
 		}
