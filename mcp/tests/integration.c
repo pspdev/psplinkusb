@@ -362,6 +362,41 @@ static void picture(bool corrupt)
 	assert(access(path, F_OK) < 0);
 }
 
+static void memory_reply(const char *rows)
+{
+	call("memory_info", "{}");
+	assert(!strcmp(sync_command("meminfo"), "2"));
+	char text[1024];
+	snprintf(text, sizeof text,
+			 "pid: 2\r\nMemory Partitions:\r\n"
+			 "N  |    BASE    |   SIZE   | TOTALFREE |  MAXFREE  | ATTR |\r\n"
+			 "---|------------|----------|-----------|-----------|------|\r\n%s",
+			 rows);
+	reply(text, 0);
+}
+
+static void memory_tests(void)
+{
+	memory_reply("2  | 0x08800000 | 57671680 |    786432 |    524288 | 000F |\r\n"
+				 "3  | 0x88000000 |  3145728 |    716032 |    699648 | 000C |\r\n");
+	Val *info = success();
+	assert(yyjson_get_int(yyjson_obj_get(info, "partitionId")) == 2);
+	assert(yyjson_get_uint(yyjson_obj_get(info, "sizeBytes")) == 57671680);
+	assert(yyjson_get_uint(yyjson_obj_get(info, "totalFreeBytes")) == 786432);
+	assert(yyjson_get_uint(yyjson_obj_get(info, "maxFreeBlockBytes")) == 524288);
+	memory_reply("2  | 0x08800000 | 57671680 | 0 | 0 | 000F |\r\n");
+	assert(yyjson_is_uint(yyjson_obj_get(success(), "maxFreeBlockBytes")));
+	memory_reply("3  | 0x88000000 | 3145728 | 716032 | 699648 | 000C |\r\n");
+	failure("PROTOCOL_ERROR");
+	memory_reply("2  | 0x08800000 | 57671680 | 100 | 200 | 000F |\r\n");
+	failure("PROTOCOL_ERROR");
+	memory_reply("2  | 0x08800000 | 57671680 | -1 | 0 | 000F |\r\n");
+	failure("PROTOCOL_ERROR");
+	memory_reply("2  | 0x08800000 | 57671680 | 100 | 20 | 000F |\r\n"
+				 "2  | 0x08800000 | 57671680 | 100 | 20 | 000F |\r\n");
+	failure("PROTOCOL_ERROR");
+}
+
 static void modules(void)
 {
 	sync_command("modlist");
@@ -383,7 +418,7 @@ static void event(int fd, unsigned type, unsigned value)
 static void interruption(bool terminate)
 {
 	start(true);
-	handshake(14);
+	handshake(15);
 	call("press", "{\"buttons\":[\"cross\"],\"duration_ms\":10000}");
 	modules();
 	int fd = channel(4);
@@ -467,7 +502,7 @@ int main(void)
 	alarm(getenv("MCP_SOAK") ? 300 : 45);
 	setup();
 	start(false);
-	handshake(5);
+	handshake(6);
 	call("reset", "{}");
 	assert(yyjson_get_int(yyjson_obj_get(yyjson_obj_get(response(), "error"), "code")) == -32602);
 	for (int i = 0; i <= LIMIT; i++)
@@ -478,7 +513,7 @@ int main(void)
 	assert(yyjson_get_int(yyjson_obj_get(yyjson_obj_get(response(), "error"), "code")) == -32600);
 	finish();
 	start(true);
-	handshake(WITH_JOY ? 14 : 10);
+	handshake(WITH_JOY ? 15 : 11);
 	fputs("{\"jsonrpc\":\"2.0\",\"id\":\"L\",\"method\":\"tools/"
 		  "list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/"
 		  "protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}\n",
@@ -503,6 +538,7 @@ int main(void)
 	sync_command("pspver");
 	reply("Version: 6.6.1 (0x06060110)\r\n", 0);
 	assert(yyjson_equals_str(yyjson_obj_get(success(), "firmware"), "6.6.1"));
+	memory_tests();
 	call("list_modules", "{}");
 	modules();
 	assert(yyjson_arr_size(yyjson_obj_get(success(), "modules")) == 2);

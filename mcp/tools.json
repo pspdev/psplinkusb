@@ -32,6 +32,22 @@
     }
   },
   {
+    "name": "psp_memory_info",
+    "description": "Read user memory (partition 2) in bytes. Check totalFreeBytes and maxFreeBlockBytes before launching another PRX. A snapshot cannot guarantee successful startup.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "name": "psp_list_modules",
     "description": "List loaded module IDs, names and attributes. Presence does not prove a module is ready.",
     "inputSchema": {

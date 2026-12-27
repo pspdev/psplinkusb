@@ -41,6 +41,7 @@ Use a client timeout of at least 30 seconds with default settings. Use interacti
 | Enable with | Tools | Behavior |
 | --- | --- | --- |
 | Default | `psp_status`, `psp_info` | Live shell version and firmware version |
+| Default | `psp_memory_info` | User memory size, total free bytes and largest contiguous free block |
 | Default | `psp_list_modules`, `psp_list_threads`, `psp_get_exceptions` | Structured IDs and names, partial list indicators, exception contexts |
 | `--host-root DIR` | `psp_screenshot` | Verify a marker through host0, write a private temporary BMP and return a 480×272 PNG image |
 | `--enable-input` | `psp_press`, `psp_analog`, `psp_release` | Timed buttons or analog axes, plus emergency release of all injected controls |
@@ -50,6 +51,12 @@ Use a client timeout of at least 30 seconds with default settings. Use interacti
 | `--allow-reset` | `psp_reset` | Request a PSPLink reset. This disrupts the running application |
 
 See [tools.json](tools.json) for the argument schemas. Launch IDs are populated at startup. No tool accepts arbitrary shell commands, controller masks, host paths or TCP destinations. Discovery opens no device sockets. The base port defaults to 10000. `--timeout-ms` defaults to 5000 and `--capture-timeout-ms` to 15000 for capture and launch. Specify each option once.
+
+### Checking memory before launch
+
+Call `psp_memory_info` with no arguments. It reads PSPLink's `meminfo 2` and returns `partitionId` (2), `sizeBytes`, `totalFreeBytes` and `maxFreeBlockBytes`. Check the largest block before starting another application. Fragmentation can prevent a single allocation even when total free memory looks sufficient. The PRX, its stack and its heap all need space. A snapshot cannot guarantee that startup will succeed.
+
+The counter requests a 256 KiB heap so it leaves room for another PRX. With the default automatic heap, the first application can reserve nearly all user memory. A second application may then exit during startup and trigger PSPLink's `resetonexit` behavior even after `ld` reported a UID.
 
 ### First visual test
 

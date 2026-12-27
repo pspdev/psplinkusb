@@ -22,6 +22,7 @@ enum Tool
 {
 	STATUS,
 	INFO,
+	MEMORY,
 	MODULES,
 	THREADS,
 	EXCEPTIONS,

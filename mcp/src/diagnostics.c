@@ -90,19 +90,58 @@ static Error exceptions(Doc *d, Obj *data, char *text)
 	return NULL;
 }
 
+// meminfo 2 can also print partition 3. Only report the user partition.
+static Error memory_info(Doc *d, Obj *data, char *text)
+{
+	const char prefix[] = "pid: 2\nMemory Partitions:\n";
+	if (strncmp(text, prefix, sizeof prefix - 1))
+		return "PROTOCOL_ERROR";
+	char *save = NULL;
+	bool found = false;
+	unsigned long size = 0, total = 0, largest = 0;
+	for (char *row = strtok_r(text, "\n", &save); row; row = strtok_r(NULL, "\n", &save))
+	{
+		if (row[0] != '2' || row[1] != ' ')
+			continue;
+		char bytes[10], free_bytes[10], block[10];
+		int end = 0;
+		sscanf(row,
+			   "2 | 0x%*8[0123456789ABCDEFabcdef] | %9[0-9] | %9[0-9] | %9[0-9] | "
+			   "%*4[0123456789ABCDEFabcdef] |%n",
+			   bytes, free_bytes, block, &end);
+		if (found || !end || row[end])
+			return "PROTOCOL_ERROR";
+		size = strtoul(bytes, NULL, 10);
+		total = strtoul(free_bytes, NULL, 10);
+		largest = strtoul(block, NULL, 10);
+		if (!size || total > size || largest > total)
+			return "PROTOCOL_ERROR";
+		found = true;
+	}
+	if (!found)
+		return "PROTOCOL_ERROR";
+	yyjson_mut_obj_add_int(d, data, "partitionId", 2);
+	yyjson_mut_obj_add_uint(d, data, "sizeBytes", size);
+	yyjson_mut_obj_add_uint(d, data, "totalFreeBytes", total);
+	yyjson_mut_obj_add_uint(d, data, "maxFreeBlockBytes", largest);
+	return NULL;
+}
+
 Error diagnostic(Call *c, enum Tool tool, Obj *data, bool *joy)
 {
-	const char *commands[] = {"ver", "pspver", "modlist", "thlist", "exlist"};
+	const char *commands[] = {"ver", "pspver", "meminfo", "modlist", "thlist", "exlist"};
 	Error e = sync_shell(c);
 	if (e)
 		return e;
 	char *s = NULL;
 	uint32_t ret;
-	e = shell(c, commands[tool], NULL, &s, &ret);
+	e = shell(c, commands[tool], tool == MEMORY ? "2" : NULL, &s, &ret);
 	if (e)
 		return e;
 	Doc *d = c->doc;
-	if (tool == MODULES || tool == THREADS)
+	if (tool == MEMORY)
+		e = memory_info(d, data, s);
+	else if (tool == MODULES || tool == THREADS)
 		e = lists(d, data, s, tool == MODULES, joy);
 	else if (tool == EXCEPTIONS)
 		e = exceptions(d, data, s);

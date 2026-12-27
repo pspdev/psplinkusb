@@ -13,6 +13,7 @@ bool load_schema(void)
 	// A reordered descriptor must never silently select a different action.
 	static const char *names[TOOL_COUNT] = {[STATUS] = "psp_status",
 											[INFO] = "psp_info",
+											[MEMORY] = "psp_memory_info",
 											[MODULES] = "psp_list_modules",
 											[THREADS] = "psp_list_threads",
 											[EXCEPTIONS] = "psp_get_exceptions",
