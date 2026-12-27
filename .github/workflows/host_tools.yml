@@ -4,10 +4,16 @@ on:
   push:
     paths:
       - 'usbhostfs_pc/**'
+      - 'usbhostfs/usbhostfs.h'
+      - 'usbhostfs/session.h'
+      - 'tests/**'
       - '.github/workflows/host_tools.yml'
   pull_request:
     paths:
       - 'usbhostfs_pc/**'
+      - 'usbhostfs/usbhostfs.h'
+      - 'usbhostfs/session.h'
+      - 'tests/**'
       - '.github/workflows/host_tools.yml'
   repository_dispatch:
     types: [run_build]
@@ -41,6 +47,9 @@ jobs:
       run: |
         make --quiet -j $PROC_NR -C usbhostfs_pc
 
+    - name: Test HostFS
+      run: make -C tests
+
   build-docker:
     runs-on: ubuntu-latest
     container: ${{ matrix.os[0] }}:latest
@@ -68,3 +77,6 @@ jobs:
     - name: Compile tools
       run: |
         make --quiet -j $PROC_NR -C usbhostfs_pc
+
+    - name: Test HostFS
+      run: make -C tests

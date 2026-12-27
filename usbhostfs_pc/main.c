@@ -59,6 +59,10 @@
 /* A finite timeout lets the main loop notice a PSP that went away without the read failing (a reset that
    re-enumerates, or a wedged PSP): the re-issued read fails and we reconnect. With 0 it blocks forever. */
 #define USB_TIMEOUT 1000
+#define USB_BULK_PACKET_SIZE 512
+#define USB_SESSION_TIMEOUT 5000
+/* One maximum bulk transfer, its header and a stale acknowledgement. */
+#define USB_SESSION_DRAIN_LIMIT (HOSTFS_BULK_MAXWRITE + sizeof(struct BulkCommand) + sizeof(struct HostFsSession))
 
 #define MAX_HOSTDRIVES 8
 
@@ -2278,26 +2282,44 @@ void do_bulk(struct BulkCommand *cmd, int readlen)
 	}
 }
 
+static int64_t monotonic_ms(void)
+{
+	struct timespec now;
+	if(clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+		return -1;
+	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
 /* Never offer handshake bytes on the reply pipe of a running session.
  * Endpoint 3 is independent of any file transfer left by the old server. */
 static int start_session(libusb_device_handle *dev, uint32_t cookie)
 {
 	struct HostFsSession request = { LE32(HOSTFS_SESSION_MAGIC), LE32(cookie) };
-	unsigned char packet[512];
-	int i;
+	unsigned char packet[USB_BULK_PACKET_SIZE];
+	size_t discarded = 0;
+	int64_t deadline = monotonic_ms();
+	if(deadline < 0)
+		return 0;
+	deadline += USB_SESSION_TIMEOUT;
 
 	if(euid_usb_bulk_write(dev, 0x03, (char *)&request, sizeof(request), USB_TIMEOUT) != sizeof(request))
 		return 0;
 
-	/* Discard old data without dispatching it. Bound both the packet count
-	 * and each read even when the user requested infinite normal reads. */
-	for(i = 0; i < 16; i++)
+	/* Discard old data without dispatching it. Count bytes rather than reads
+	 * so short transfers do not exhaust the budget prematurely. */
+	while(discarded <= USB_SESSION_DRAIN_LIMIT)
 	{
-		int n = euid_usb_bulk_read(dev, 0x81, (char *)packet, sizeof(packet), USB_TIMEOUT);
+		int64_t now = monotonic_ms();
+		if(now < 0 || now >= deadline)
+			break;
+		int64_t remaining = deadline - now;
+		int timeout = remaining < USB_TIMEOUT ? (int)remaining : USB_TIMEOUT;
+		int n = euid_usb_bulk_read(dev, 0x81, (char *)packet, sizeof(packet), timeout);
 		if(n <= 0)
 			return 0;
 		if(n == sizeof(request) && !memcmp(packet, &request, sizeof(request)))
 			return 1;
+		discarded += n;
 	}
 	return 0;
 }
@@ -2338,7 +2360,7 @@ static int handshake(libusb_device_handle *dev)
 
 int start_hostfs(void)
 {
-	uint32_t data[512/sizeof(uint32_t)];
+	uint32_t data[USB_BULK_PACKET_SIZE/sizeof(uint32_t)];
 	int readlen;
 	libusb_device *skip = NULL;
 
@@ -2360,7 +2382,7 @@ int start_hostfs(void)
 				usbhdr = dev;
 				while(1)
 				{
-					readlen = euid_usb_bulk_read(usbhdr, 0x81, (char*) data, 512, g_timeout);
+					readlen = euid_usb_bulk_read(usbhdr, 0x81, (char*) data, sizeof(data), g_timeout);
 					if(readlen == 0)
 					{
 						fprintf(stderr, "Read cancelled (remote disconnected)\n");
@@ -2426,7 +2448,7 @@ int start_hostfs(void)
 			}
 			else
 			{
-				fprintf(stderr, "USB handshake failed. For older PSP drivers, reconnect the cable.\n");
+				fprintf(stderr, "USB handshake failed. Retrying.\n");
 			}
 			usbhdr = NULL;
 			close_device(dev);
