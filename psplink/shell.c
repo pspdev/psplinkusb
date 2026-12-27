@@ -3355,11 +3355,9 @@ static int scrshot_cmd(int argc, char **argv, unsigned int *vRet)
 		p |= 0x40000000;
 	}
 
-	bitmapWrite((void *) p, block_addr, pixel_format, path);
-
+	int result = bitmapWrite((void *) p, block_addr, frame_width, pixel_format, path);
 	sceKernelFreePartitionMemory(block_id);
-
-	return CMD_OK;
+	return result < 0 ? CMD_ERROR : CMD_OK;
 }
 
 static int dcache_cmd(int argc, char **argv, unsigned int *vRet)

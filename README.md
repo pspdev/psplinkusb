@@ -52,6 +52,12 @@ or the client is killed, reconnect and run `joy release` to clear injected
 input. Use `reset` to restart PSPLink before changing the module. Unloading
 RemoteJoy while its controller hooks are active can crash the PSP.
 
+## Saving screenshots
+
+Run `pspsh -e "scrshot host0:/screen.bmp"` to save a BMP on the host.
+Check the command status before using the image. A failed write can leave
+a partial file.
+
 # Building from source
 
 Requirement: [PSPSDK](https://github.com/pspdev/pspsdk)
