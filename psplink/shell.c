@@ -24,6 +24,7 @@
 #include <psputilsforkernel.h>
 #include <pspsysmem_kernel.h>
 #include <pspdisplay.h>
+#include <pspctrl.h>
 #include <pspdisplay_kernel.h>
 #include <pspthreadman_kernel.h>
 #include <pspintrman_kernel.h>
@@ -35,6 +36,7 @@
 #include "psplinkcnf.h"
 #include "util.h"
 #include "bitmap.h"
+#include "idle_exit.h"
 #include "config.h"
 #include "shell.h"
 #include "version.h"
@@ -1556,7 +1558,7 @@ static int ldstart_thread(SceSize size, void *argp)
 	return modid;
 }
 
-/* Only the shell owns and deletes the worker. Reset can also run on a
+/* Shell commands and the idle check serialize access to the worker. Reset can run on a
  * separate thread while the shell is waiting for its exit status. */
 static int ldstart_reap(void)
 {
@@ -4393,6 +4395,68 @@ int shellExecute(int argc, char **argv, unsigned int *vRet)
 	return ret;
 }
 
+/* Take the baseline after PSPLink initialization, before modload.ini. */
+static SceUID startup_modules[IDLE_MODULE_LIMIT];
+static int startup_count;
+static SceUID idle_lock = -1;
+static int home_armed;
+
+static int module_snapshot(SceUID *ids)
+{
+	int count = 0;
+	if(g_GetModuleIdList(ids, sizeof(startup_modules), &count) < 0 ||
+			count <= 0 || count >= IDLE_MODULE_LIMIT)
+		return -1;
+	return count;
+}
+
+void shellInitIdleExit(void)
+{
+	startup_count = module_snapshot(startup_modules);
+}
+
+/* The shell may be blocked in usbWaitForConnect even with no cable attached. */
+static int idle_exit_thread(SceSize args, void *argp)
+{
+	SceUID modules[IDLE_MODULE_LIMIT];
+	SceUInt delay = 20000;
+
+	for(;;)
+	{
+		SceCtrlData pad;
+		sceKernelDelayThread(delay);
+		if(sceKernelPollSema(idle_lock, 1) < 0)
+			continue;
+
+		/* Do not enter a loaded module's controller hooks. A pending
+		 * module_start may also hold the module manager lock. */
+		int count = ldstart_reap() == 0 ? module_snapshot(modules) : -1;
+		int idle = idle_modules_match(startup_modules, startup_count, modules, count);
+		delay = idle ? 20000 : 250000;
+		int valid = idle && sceCtrlPeekBufferPositive(&pad, 1) == 1;
+		if(idle_home_pressed(&home_armed, valid, valid && (pad.Buttons & PSP_CTRL_HOME)))
+			psplinkExitShell();
+		sceKernelSignalSema(idle_lock, 1);
+	}
+	return 0;
+}
+
+static void start_idle_exit(void)
+{
+	if(startup_count <= 0)
+		return;
+	idle_lock = sceKernelCreateSema("PspLinkIdle", 0, 1, 1, NULL);
+	if(idle_lock < 0)
+		return;
+	SceUID thread = sceKernelCreateThread("PspLinkIdle", idle_exit_thread, 0x20, 0x2000, 0, NULL);
+	if(thread >= 0 && sceKernelStartThread(thread, 0, NULL) >= 0)
+		return;
+	if(thread >= 0)
+		sceKernelDeleteThread(thread);
+	sceKernelDeleteSema(idle_lock);
+	idle_lock = -1;
+}
+
 int shellParseThread(SceSize args, void *argp)
 {
 	int ret;
@@ -4401,6 +4465,7 @@ int shellParseThread(SceSize args, void *argp)
 	char *argv[16];
 	unsigned int vRet;
 
+	start_idle_exit();
 	usbShellInit();
 
 	while(1)
@@ -4408,6 +4473,10 @@ int shellParseThread(SceSize args, void *argp)
 		argc = usbShellReadInput(cli, argv, MAX_CLI, 16);
 		if(argc > 0)
 		{
+			if(idle_lock >= 0 && sceKernelWaitSema(idle_lock, 1, NULL) < 0)
+				continue;
+			/* A command can load or unload a module between samples. */
+			home_armed = 0;
 			vRet = 0;
 			if(setjmp(g_context.parseenv) == 0)
 			{
@@ -4430,6 +4499,8 @@ int shellParseThread(SceSize args, void *argp)
 			{
 				psplinkExitShell();
 			}
+			if(idle_lock >= 0)
+				sceKernelSignalSema(idle_lock, 1);
 		}
 	}
 

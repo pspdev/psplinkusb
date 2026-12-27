@@ -21,6 +21,7 @@ struct ConfigContext
 	/* Indicates whether to enable the psplink user module */
 	int  enableuser;
 	int  resetonexit;
+	int  idleexit;
 	int  pid;
 	/* Seconds a shell load/start waits for module_start, 0 for as long as it takes */
 	int  ldstarttimeout;

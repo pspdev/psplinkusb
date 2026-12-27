@@ -11,3 +11,11 @@ directory session:
 	@bin=$$(mktemp /tmp/psplinkusb-hostfs-test.XXXXXX); \
 	trap 'rm -f "$$bin"' EXIT; \
 	$(CC) $(HOST_CFLAGS) -o "$$bin" hostfs_$@_test.c $(HOST_LIBS) && "$$bin"
+
+.PHONY: idle_exit
+test: idle_exit
+
+idle_exit:
+	@bin=$$(mktemp /tmp/psplinkusb-idle_exit-test.XXXXXX); \
+	trap 'rm -f "$$bin"' EXIT; \
+	$(CC) -Wall $(if $(filter 1,$(WERROR)),-Werror) -O1 -g -o "$$bin" idle_exit_test.c && "$$bin"
