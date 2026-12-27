@@ -2328,7 +2328,8 @@ enum HandshakeResult
 {
 	HANDSHAKE_REPLUG = -1,
 	HANDSHAKE_RETRY = 0,
-	HANDSHAKE_READY = 1
+	HANDSHAKE_READY = 1,
+	HANDSHAKE_LEGACY_RETRY = 2
 };
 
 static int handshake(libusb_device_handle *dev)
@@ -2350,7 +2351,7 @@ static int handshake(libusb_device_handle *dev)
 	/* Older drivers only accept the magic on attach. A completed write
 	 * alone cannot prove that the PSP was waiting for a handshake. */
 	if(euid_usb_bulk_write(dev, 0x02, (char *)&magic, sizeof(magic), USB_TIMEOUT) != sizeof(magic))
-		return 0;
+		return HANDSHAKE_LEGACY_RETRY;
 	if(euid_usb_bulk_read(dev, 0x81, (char *)&hello, sizeof(hello), USB_TIMEOUT) != sizeof(hello)
 			|| LE32(hello.cmd.magic) != HOSTFS_MAGIC || LE32(hello.cmd.command) != HOSTFS_CMD_HELLO
 			|| hello.cmd.extralen != 0)
@@ -2445,6 +2446,10 @@ int start_hostfs(void)
 				 * Do not send it again to this attachment. */
 				skip = libusb_ref_device(libusb_get_device(dev));
 				fprintf(stderr, "Legacy USB handshake incomplete. Reconnect the cable.\n");
+			}
+			else if(result == HANDSHAKE_LEGACY_RETRY)
+			{
+				fprintf(stderr, "Legacy USB handshake failed. Retrying. If this persists, reconnect the cable.\n");
 			}
 			else
 			{

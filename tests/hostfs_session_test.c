@@ -11,7 +11,7 @@ static int mock_clock_gettime(clockid_t clock, struct timespec *now);
 
 static int revision, writes, reads;
 static struct HostFsSession request;
-static enum { FRESH, STALE, TIMEOUT, WRONG, SHORT_WRITE, SLOW } scenario;
+static enum { FRESH, STALE, TIMEOUT, WRONG, SHORT_WRITE, WRITE_TIMEOUT, SLOW } scenario;
 static size_t stale_bytes;
 static int fragment_size;
 static int64_t mock_ms;
@@ -97,6 +97,11 @@ int LIBUSB_CALL libusb_bulk_transfer(libusb_device_handle *dev, unsigned char ep
 		assert(ep == 2);
 		assert(length == (writes == 1 ? sizeof(uint32_t) : sizeof(struct HostFsHelloResp)));
 	}
+	if(scenario == WRITE_TIMEOUT)
+	{
+		*transferred = 0;
+		return LIBUSB_ERROR_TIMEOUT;
+	}
 	if(scenario == SHORT_WRITE)
 		(*transferred)--;
 	if(scenario == SLOW)
@@ -157,6 +162,9 @@ int main(void)
 	assert(writes == 1 && mock_ms == USB_SESSION_TIMEOUT && last_read_timeout < USB_TIMEOUT);
 	assert(!connect_test(HOSTFS_SESSION_VERSION, TIMEOUT) && writes == 1 && reads == 1);
 	assert(!connect_test(HOSTFS_SESSION_VERSION, SHORT_WRITE) && reads == 0);
+	assert(connect_test(HOSTFS_SESSION_VERSION, WRITE_TIMEOUT) == HANDSHAKE_RETRY && writes == 1 && reads == 0);
+	assert(connect_test(0x100, WRITE_TIMEOUT) == HANDSHAKE_LEGACY_RETRY && writes == 1 && reads == 0);
+	assert(connect_test(0x100, SHORT_WRITE) == HANDSHAKE_LEGACY_RETRY && writes == 1 && reads == 0);
 	assert(connect_test(0x100, FRESH) && writes == 2 && reads == 1);
 	assert(connect_test(0x100, WRONG) == HANDSHAKE_REPLUG && writes == 1);
 	assert(connect_test(0x100, TIMEOUT) == HANDSHAKE_REPLUG && writes == 1);
