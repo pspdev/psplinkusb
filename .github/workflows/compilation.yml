@@ -24,7 +24,12 @@ jobs:
         make -j $(getconf _NPROCESSORS_ONLN) -C pspsh install
         make -j $(getconf _NPROCESSORS_ONLN) -C usbhostfs_pc
         make release
-    
+
+    - name: Test pspsh and compile the RemoteJoy controller probe
+      run: |
+        make -C pspsh/tests test
+        make -C tools/remotejoy/tests/psp
+
     - name: Upload artifacts
       if: ${{ success() }}
       uses: actions/upload-artifact@v4
@@ -37,6 +42,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Download PSPSDK controller header
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force .deps/pspsdk | Out-Null
+          Invoke-WebRequest -Uri https://raw.githubusercontent.com/pspdev/pspsdk/3534a9b29b160016cb6ac70f6e31a275ef0860a0/src/ctrl/pspctrl.h -OutFile .deps/pspsdk/pspctrl.h
+
       - name: Set up Cygwin
         uses: egor-tensin/setup-cygwin@v4
         with:
@@ -44,7 +55,7 @@ jobs:
 
       - name: Compile project
         run: |
-          make -j $(getconf _NPROCESSORS_ONLN) -C pspsh
+          make -j $(getconf _NPROCESSORS_ONLN) -C pspsh PSPSDK_CTRL_DIR=../.deps/pspsdk
           make -j $(getconf _NPROCESSORS_ONLN) -C usbhostfs_pc
           mkdir build
           cp usbhostfs_pc\usbhostfs_pc.exe build
