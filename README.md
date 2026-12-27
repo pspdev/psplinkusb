@@ -32,6 +32,28 @@ cannot reconnect with an older driver, unplug and reconnect the cable.
 
 If you need any additional information, check out the [complete online manual](psplink_manual.pdf).
 
+## Running commands with a timeout
+
+```sh
+pspsh --timeout 5000 -e "thlist"
+pspsh -t 15000 -e "scrshot host0:/screen.bmp"
+```
+
+The timeout is in milliseconds per shell reply, including the initial
+`cd .` and each remote command in a script. It defaults to 0 (unlimited).
+It starts after sending a command. It does not cover connection setup,
+local commands such as `joy`, or time spent waiting for keyboard input.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Command completed successfully or the client was asked to exit |
+| 1 | Invalid arguments, a script error or a command failure |
+| 2 | Shell connection or transport error |
+| 124 | Timed out waiting for a shell reply |
+
+A timeout or disconnect stops the client. The PSP may still have executed
+the command. Check the device state before repeating an operation.
+
 ## Scripted controller input
 
 Load `remotejoy.prx` once per PSPLink session. Adjust the path to your installation.
