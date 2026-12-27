@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "psplink.h"
+#include "bitmap.h"
 
 #define BMP_ID "BM"
 
@@ -57,7 +58,7 @@ static int fixed_write(int fd, void *data, int len)
 	return writelen;
 }
 
-int write_8888_data(void *frame, void *pixel_data)
+static void write_8888_data(void *frame, void *pixel_data, int stride)
 {
 	uint8_t *line;
 	uint8_t *p;
@@ -67,7 +68,7 @@ int write_8888_data(void *frame, void *pixel_data)
 	line = pixel_data;
 	for(h = 271; h >= 0; h--)
 	{
-		p = frame + (h*512*4);
+		p = frame + (h*stride*4);
 		for(i = 0; i < 480; i++)
 		{
 			line[(i*3) + 2] = p[i*4];
@@ -76,11 +77,9 @@ int write_8888_data(void *frame, void *pixel_data)
 		}
 		line += 480 * 3;
 	}
-
-	return 0;
 }
 
-int write_5551_data(void *frame, void *pixel_data)
+static void write_5551_data(void *frame, void *pixel_data, int stride)
 {
 	uint8_t *line;
 	uint16_t *p;
@@ -91,7 +90,7 @@ int write_5551_data(void *frame, void *pixel_data)
 	for(h = 271; h >= 0; h--)
 	{
 		p = frame;
-		p += (h * 512);
+		p += (h * stride);
 		for(i = 0; i < 480; i++)
 		{
 			line[(i*3) + 2] = (p[i] & 0x1F) << 3;
@@ -100,11 +99,9 @@ int write_5551_data(void *frame, void *pixel_data)
 		}
 		line += 480*3;
 	}
-
-	return 0;
 }
 
-int write_565_data(void *frame, void *pixel_data)
+static void write_565_data(void *frame, void *pixel_data, int stride)
 {
 	uint8_t *line;
 	uint16_t *p;
@@ -115,7 +112,7 @@ int write_565_data(void *frame, void *pixel_data)
 	for(h = 271; h >= 0; h--)
 	{
 		p = frame;
-		p += (h * 512);
+		p += (h * stride);
 		for(i = 0; i < 480; i++)
 		{
 			line[(i*3) + 2] = (p[i] & 0x1F) << 3;
@@ -124,11 +121,9 @@ int write_565_data(void *frame, void *pixel_data)
 		}
 		line += 480*3;
 	}
-
-	return 0;
 }
 
-int write_4444_data(void *frame, void *pixel_data)
+static void write_4444_data(void *frame, void *pixel_data, int stride)
 {
 	uint8_t *line;
 	uint16_t *p;
@@ -139,7 +134,7 @@ int write_4444_data(void *frame, void *pixel_data)
 	for(h = 271; h >= 0; h--)
 	{
 		p = frame;
-		p += (h * 512);
+		p += (h * stride);
 		for(i = 0; i < 480; i++)
 		{
 			line[(i*3) + 2] = (p[i] & 0xF) << 4;
@@ -148,15 +143,20 @@ int write_4444_data(void *frame, void *pixel_data)
 		}
 		line += 480*3;
 	}
-
-	return 0;
 }
 
-int bitmapWrite(void *frame_addr, void *tmp_buf, int format, const char *file)
+int bitmapWrite(void *frame_addr, void *tmp_buf, int stride, int format, const char *file)
 {
 	struct BitmapHeader *bmp;
 	void *pixel_data = tmp_buf + sizeof(struct BitmapHeader);
 	int fd;
+	int written;
+
+	if(stride < 480 || stride > 2048)
+	{
+		SHELL_PRINT("Invalid frame stride %d\n", stride);
+		return -1;
+	}
 
 	bmp = (struct BitmapHeader *) tmp_buf;
 	memset(bmp, 0, sizeof(struct BitmapHeader));
@@ -172,6 +172,17 @@ int bitmapWrite(void *frame_addr, void *tmp_buf, int format, const char *file)
 	bmp->hres = 2834;
 	bmp->vres = 2834;
 
+	switch(format)
+	{
+		case PSP_DISPLAY_PIXEL_FORMAT_565:  write_565_data(frame_addr, pixel_data, stride); break;
+		case PSP_DISPLAY_PIXEL_FORMAT_5551: write_5551_data(frame_addr, pixel_data, stride); break;
+		case PSP_DISPLAY_PIXEL_FORMAT_4444: write_4444_data(frame_addr, pixel_data, stride); break;
+		case PSP_DISPLAY_PIXEL_FORMAT_8888: write_8888_data(frame_addr, pixel_data, stride); break;
+		default:
+			SHELL_PRINT("Unsupported pixel format %d\n", format);
+			return -1;
+	}
+
 	fd = sceIoOpen(file, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
 	if(fd < 0)
 	{
@@ -179,21 +190,11 @@ int bitmapWrite(void *frame_addr, void *tmp_buf, int format, const char *file)
 		return -1;
 	}
 
-	switch(format)
+	written = fixed_write(fd, tmp_buf, bmp->filesize);
+	if(sceIoClose(fd) < 0 || written != (int)bmp->filesize)
 	{
-		case PSP_DISPLAY_PIXEL_FORMAT_565: write_565_data(frame_addr, pixel_data);
-										   break;
-		case PSP_DISPLAY_PIXEL_FORMAT_5551: write_5551_data(frame_addr, pixel_data); 
-										   break;
-		case PSP_DISPLAY_PIXEL_FORMAT_4444: write_4444_data(frame_addr, pixel_data);
-											break;
-		case PSP_DISPLAY_PIXEL_FORMAT_8888: write_8888_data(frame_addr, pixel_data);
-											break;
-	};
-
-	fixed_write(fd, tmp_buf, bmp->filesize);
-
-	sceIoClose(fd);
-
+		SHELL_PRINT("Could not finish writing '%s'\n", file);
+		return -1;
+	}
 	return 0;
 }

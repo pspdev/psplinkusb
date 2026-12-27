@@ -7,6 +7,14 @@ HOST_LIBS = -lpthread $(shell pkg-config --libs libusb-1.0)
 .PHONY: test directory session
 test: directory session
 
+.PHONY: bitmap
+test: bitmap
+
+bitmap:
+	@bin=$$(mktemp /tmp/psplinkusb-bitmap-test.XXXXXX); \
+	trap 'rm -f "$$bin"' EXIT; \
+	$(CC) -Wall $(if $(filter 1,$(WERROR)),-Werror) -O1 -g -Ipsp_stubs -o "$$bin" bitmap_test.c && "$$bin"
+
 directory session:
 	@bin=$$(mktemp /tmp/psplinkusb-hostfs-test.XXXXXX); \
 	trap 'rm -f "$$bin"' EXIT; \
