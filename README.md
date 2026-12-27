@@ -10,6 +10,26 @@ The usage of psplinkusb was migrated, check it out [here](https://pspdev.github.
 
 If you need any additional information, check out the [complete online manual](psplink_manual.pdf).
 
+## Scripted controller input
+
+Load `remotejoy.prx` once per PSPLink session. Adjust the path to your installation.
+
+```sh
+pspsh -e "ld ms0:/PSP/GAME/psplinkusb/remotejoy.prx"
+pspsh -e "joy press up+cross 300"
+pspsh -e "joy analog 255 128 500"
+pspsh -e "joy release"
+```
+
+The same commands work in interactive sessions and scripts. Durations range
+from 1 to 10000 ms and default to 120 ms. Each axis ranges from 0 to 255,
+with 128 at the center. Use one client at a time on the RemoteJoy channel.
+
+The bridge does not acknowledge delivery to the PSP. If a connection drops
+or the client is killed, reconnect and run `joy release` to clear injected
+input. Use `reset` to restart PSPLink before changing the module. Unloading
+RemoteJoy while its controller hooks are active can crash the PSP.
+
 # Building from source
 
 Requirement: [PSPSDK](https://github.com/pspdev/pspsdk)

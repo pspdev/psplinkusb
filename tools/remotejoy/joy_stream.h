@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "remotejoy.h"
+#include "pspctrl.h"
 
 struct JoyStream
 {
@@ -44,12 +45,26 @@ static inline int joy_stream_push(struct JoyStream *stream, unsigned char byte,
 	event->type = joy_read_le32(stream->bytes + offsetof(struct JoyEvent, type));
 	event->value = joy_read_le32(stream->bytes + offsetof(struct JoyEvent, value));
 	stream->used = 0;
-	if(event->type < TYPE_BUTTON_DOWN || event->type > TYPE_SCREEN_CMD ||
-		((event->type == TYPE_ANALOG_X || event->type == TYPE_ANALOG_Y) && event->value > JOY_ANALOG_MAX))
+	/* A short event can appear complete after the first 1-3 bytes of
+	 * the next magic. Reject impossible values but keep scanning the
+	 * same window so the next valid packet is still recognized. */
+	switch(event->type)
 	{
-		return 0;
+		case TYPE_BUTTON_UP:
+		case TYPE_BUTTON_DOWN:
+			/* PSP_CTRL_MS is the highest defined controller bit. */
+			return event->value < (PSP_CTRL_MS << 1) ||
+				(event->type == TYPE_BUTTON_UP && event->value == UINT32_MAX);
+		case TYPE_ANALOG_X:
+		case TYPE_ANALOG_Y:
+			return event->value <= JOY_ANALOG_MAX;
+		case TYPE_SCREEN_CMD:
+			return SCREEN_CMD_GETDROPRATE(event->value) <= 59 &&
+				!(event->value & ~(0xFF000000U | SCREEN_CMD_ACTIVE |
+					SCREEN_CMD_HSIZE | SCREEN_CMD_FULLCOLOR));
+		default:
+			return 0;
 	}
-	return 1;
 }
 
 #endif

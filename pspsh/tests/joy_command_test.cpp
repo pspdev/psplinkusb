@@ -139,7 +139,7 @@ static void test_release(void)
 	assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
 	assert(joy_parse(1, args, &cmd));
 	assert(joy_send(pair[0], &cmd) == 0);
-	expect_event(pair[1], TYPE_BUTTON_UP, supported_buttons);
+	expect_event(pair[1], TYPE_BUTTON_UP, UINT32_MAX);
 	expect_event(pair[1], TYPE_ANALOG_X, JOY_ANALOG_CENTER);
 	expect_event(pair[1], TYPE_ANALOG_Y, JOY_ANALOG_CENTER);
 	close(pair[0]);
@@ -196,17 +196,24 @@ static void test_fragmented_stream(void)
 	}
 }
 
-static void test_truncated_stream(void)
+static void test_truncated_event(unsigned char type, uint32_t value)
 {
-	const unsigned char analog[] = { 0xef, 0xcc, 0x9a, 0x90, 4, 0, 0, 0, TEST_LE32_BYTES(JOY_ANALOG_MAX) };
+	const unsigned char partial[] = { 0xef, 0xcc, 0x9a, 0x90, type, 0, 0, 0, TEST_LE32_BYTES(value) };
 	const unsigned char release[] = { 0xef, 0xcc, 0x9a, 0x90, 2, 0, 0, 0,
 		TEST_LE32_BYTES(supported_buttons) };
-	for(size_t cut = 0; cut < sizeof(analog); ++cut)
+	/* The complete event must still be accepted, including legacy controls. */
+	struct JoyStream complete = {};
+	struct JoyEvent decoded;
+	for(size_t i = 0; i < sizeof(partial); ++i)
+		assert(joy_stream_push(&complete, partial[i], &decoded) == (i == sizeof(partial) - 1));
+	assert(decoded.type == type && decoded.value == value);
+
+	for(size_t cut = 0; cut < sizeof(partial); ++cut)
 	{
 		struct JoyStream stream = {};
 		struct JoyEvent event;
 		for(size_t i = 0; i < cut; ++i)
-			assert(!joy_stream_push(&stream, analog[i], &event));
+			assert(!joy_stream_push(&stream, partial[i], &event));
 		for(size_t i = 0; i < sizeof(release); ++i)
 			assert(joy_stream_push(&stream, release[i], &event) == (i == sizeof(release) - 1));
 		assert(event.type == TYPE_BUTTON_UP && event.value == supported_buttons);
@@ -267,7 +274,13 @@ int main(void)
 	test_release();
 	test_invalid();
 	test_fragmented_stream();
-	test_truncated_stream();
+	test_truncated_event(TYPE_ANALOG_X, JOY_ANALOG_MAX);
+	test_truncated_event(TYPE_ANALOG_Y, JOY_ANALOG_MIN);
+	test_truncated_event(TYPE_BUTTON_DOWN, PSP_CTRL_CROSS);
+	test_truncated_event(TYPE_BUTTON_UP, supported_buttons);
+	test_truncated_event(TYPE_BUTTON_UP, UINT32_MAX);
+	test_truncated_event(TYPE_BUTTON_DOWN, PSP_CTRL_HOME | PSP_CTRL_VOLUP);
+	test_truncated_event(TYPE_SCREEN_CMD, SCREEN_CMD_ACTIVE | SCREEN_CMD_DROPRATE(59));
 	test_interrupt();
 	test_disconnected();
 	alarm(0);

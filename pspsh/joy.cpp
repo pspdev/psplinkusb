@@ -262,10 +262,8 @@ static int send_command(int sock, const struct JoyCommand *command)
 
 		case JOY_COMMAND_RELEASE:
 		{
-			uint32_t mask = 0;
-			for(const ButtonName &entry : buttons)
-				mask |= entry.mask;
-			if(send_event(sock, TYPE_BUTTON_UP, mask) < 0 ||
+			/* Also clear inputs left behind by other RemoteJoy clients. */
+			if(send_event(sock, TYPE_BUTTON_UP, UINT32_MAX) < 0 ||
 			   send_event(sock, TYPE_ANALOG_X, JOY_ANALOG_CENTER) < 0 ||
 			   send_event(sock, TYPE_ANALOG_Y, JOY_ANALOG_CENTER) < 0)
 			{
