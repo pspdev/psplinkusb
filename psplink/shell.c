@@ -3876,25 +3876,35 @@ static int confdel_cmd(int argc, char **argv, unsigned int *vRet)
 
 static int power_cmd(int argc, char **argv, unsigned int *vRet)
 {
-	int batteryLifeTime = 0;
-	char fbuf[128];
+	int battery = scePowerIsBatteryExist();
+	SHELL_PRINT("External Power: %s\n", scePowerIsPowerOnline() ? "yes" : "no");
+	SHELL_PRINT("%-14s: %s\n", "Battery", battery > 0 ? "present" : "absent");
 
-	SHELL_PRINT("External Power: %s\n", scePowerIsPowerOnline()? "yes" : "no ");
-	SHELL_PRINT("%-14s: %s\n", "Battery", scePowerIsBatteryExist()? "present" : "absent ");
-
-	if (scePowerIsBatteryExist()) {
-		float batvolt;
-	    SHELL_PRINT("%-14s: %s\n", "Low Charge", scePowerIsLowBattery()? "yes" : "no ");
-	    SHELL_PRINT("%-14s: %s\n", "Charging", scePowerIsBatteryCharging()? "yes" : "no ");
-	    batteryLifeTime = scePowerGetBatteryLifeTime();
-		batvolt = (float) scePowerGetBatteryVolt() / 1000.0;
-	    SHELL_PRINT("%-14s: %d%% (%02dh%02dm)     \n", "Charge",
-		   scePowerGetBatteryLifePercent(), batteryLifeTime/60, batteryLifeTime-(batteryLifeTime/60*60));
-		f_cvt(&batvolt, fbuf, sizeof(fbuf), 3, MODE_GENERIC);
-	    SHELL_PRINT("%-14s: %sV\n", "Volts", fbuf);
-	    SHELL_PRINT("%-14s: %d deg C\n", "Battery Temp", scePowerGetBatteryTemp());
-	} else
-	    SHELL_PRINT("Battery stats unavailable\n");
+	if(battery > 0)
+	{
+		int minutes = scePowerGetBatteryLifeTime();
+		int percent = scePowerGetBatteryLifePercent();
+		int temp = shellBatteryTemperature();
+		int mv = scePowerGetBatteryVolt();
+		SHELL_PRINT("%-14s: %s\n", "Low Charge", scePowerIsLowBattery() ? "yes" : "no");
+		SHELL_PRINT("%-14s: %s\n", "Charging", scePowerIsBatteryCharging() ? "yes" : "no");
+		if(percent < 0)
+			SHELL_PRINT("%-14s: unavailable\n", "Charge");
+		else if(minutes < 0)
+			SHELL_PRINT("%-14s: %d%%\n", "Charge", percent);
+		else
+			SHELL_PRINT("%-14s: %d%% (%02dh%02dm)\n", "Charge", percent, minutes/60, minutes%60);
+		if(mv < 0)
+			SHELL_PRINT("%-14s: unavailable\n", "Volts");
+		else
+			SHELL_PRINT("%-14s: %d.%03dV\n", "Volts", mv/1000, mv%1000);
+		if(temp < 0)
+			SHELL_PRINT("%-14s: unavailable\n", "Battery Temp");
+		else
+			SHELL_PRINT("%-14s: %d deg C\n", "Battery Temp", temp);
+	}
+	else
+		SHELL_PRINT("Battery stats unavailable\n");
 
 	SHELL_PRINT("%-14s: %d MHz\n", "CPU Speed", scePowerGetCpuClockFrequency());
 	SHELL_PRINT("%-14s: %d MHz\n", "Bus Speed", scePowerGetBusClockFrequency());

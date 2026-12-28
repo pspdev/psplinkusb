@@ -5,4 +5,4 @@
 #define scePowerIsBatteryCharging() 0
 #define scePowerGetBatteryLifePercent() 0
 #define scePowerGetBatteryVolt() 0
-#define scePowerGetBatteryTemp() 0
+#define scePowerGetBatteryTemp() power_temp

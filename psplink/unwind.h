@@ -1,6 +1,15 @@
 #ifndef PSPLINK_UNWIND_H
 #define PSPLINK_UNWIND_H
 
+/* Partition 2 varies with the model and memory configuration. Reject
+ * malformed bounds before computing an end address or dereferencing RAM. */
+static inline int user_range(unsigned start, unsigned bytes, unsigned base, unsigned size)
+{
+	return start >= 0x08800000 && start < 0x0c000000 &&
+		bytes <= 0x0c000000 - start && !(base & 3) && size &&
+		base >= start && size <= bytes && base - start <= bytes - size;
+}
+
 /* Best effort for fixed-size MIPS ABI frames. Inspect only instructions
  * preceding the fault/call, never beyond the module text or a prior return.
  * Stop on unsupported prologues rather than scanning arbitrary stack words. */

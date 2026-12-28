@@ -23,6 +23,7 @@ int shellParseThread(SceSize args, void *argp);
 int ldstartKillStuck(void);
 void shellInitModules(int idle_exit);
 int shellStartupModule(int uid);
+int shellBatteryTemperature(void);
 int devstat_cmd(int argc, char **argv, unsigned int *vRet);
 int userop_cmd(int argc, char **argv, unsigned int *vRet);
 int msio_cmd(int argc, char **argv, unsigned int *vRet);

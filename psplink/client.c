@@ -11,19 +11,56 @@
 #include "decodeaddr.h"
 #include "libs.h"
 
+/* A runtime lookup sees the firmware export table directly, without
+ * the import translation normally performed when loading a PRX. */
+static uintptr_t optional_export(const char *module, const char *library,
+		unsigned legacy, unsigned fw660)
+{
+	SceUID uid = refer_module_by_name(module, NULL);
+	if(uid < 0)
+		return 0;
+	unsigned version = sceKernelDevkitVersion();
+	if(version == 0x06060010 || version == 0x06060110)
+	{
+		uintptr_t addr = libsFindExportByNid(uid, library, fw660);
+		if(addr)
+			return addr;
+	}
+	return libsFindExportByNid(uid, library, legacy);
+}
+
+static int device_model(void)
+{
+	int (*model)(void) = (int (*)(void))optional_export(
+		"sceSystemMemoryManager", "SysMemForKernel", 0x6373995D, 0x07C586A1);
+	return model ? model() : -1;
+}
+
+int shellBatteryTemperature(void)
+{
+	int temp = scePowerGetBatteryTemp();
+	if(temp >= 0)
+		return temp;
+
+	/* Some battery controllers have no temperature sensor. Never report
+	 * an error code or a different sensor as the battery temperature. */
+	int (*read_temp)(int *) = (int (*)(int *))optional_export(
+		"sceSYSCON_Driver", "sceSyscon_driver", 0x70C10E61, 0xCE8B6633);
+	int value = -1;
+	if(read_temp && read_temp(&value) == 0 && value >= 0)
+		return value;
+	return -1;
+}
+
 int devstat_cmd(int argc, char **argv, unsigned int *vRet)
 {
-	/* Older firmware may lack this export. Avoid a hard dependency at boot. */
-	SceUID sysmem = refer_module_by_name("sceSystemMemoryManager", NULL);
-	int (*model)(void) = sysmem < 0 ? NULL :
-		(void *)(uintptr_t)libsFindExportByNid(sysmem, "SysMemForKernel", 0x6373995D);
 	int battery = scePowerIsBatteryExist();
 	SHELL_PRINT("DEV1 %08X %08X %08X %08X %08X %08X %08X %08X %08X\n",
-		model ? model() : -1, scePowerGetCpuClockFrequency(), scePowerGetBusClockFrequency(),
+		device_model(), scePowerGetCpuClockFrequency(), scePowerGetBusClockFrequency(),
 		scePowerIsPowerOnline(), battery, battery > 0 ? scePowerIsBatteryCharging() : -1,
 		battery > 0 ? scePowerGetBatteryLifePercent() : -1,
 		battery > 0 ? scePowerGetBatteryVolt() : -1,
-		battery > 0 ? scePowerGetBatteryTemp() : -1);
+		battery > 0 ? shellBatteryTemperature() : -1);
 	return CMD_OK;
 }
 

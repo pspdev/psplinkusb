@@ -9,6 +9,7 @@
  *
  */
 #include <pspkernel.h>
+#include <pspsysmem_kernel.h>
 #include <pspdebug.h>
 #include <pspsdk.h>
 #include <pspexception.h>
@@ -268,12 +269,6 @@ void exceptionPrint(struct PsplinkContext *ctx)
 
 /* Only walk ordinary user RAM. Never dereference a raw EPC, return address
  * or stack pointer before checking its containing object and address range. */
-static int user_range(unsigned base, unsigned size)
-{
-	return !(base & 3) && base >= 0x08800000 && base < 0x0a000000 &&
-		size <= 0x0a000000 - base;
-}
-
 void exceptionSnapshot(const struct PsplinkContext *ctx)
 {
 	const PsplinkRegBlock *r = &ctx->regs;
@@ -285,16 +280,21 @@ void exceptionSnapshot(const struct PsplinkContext *ctx)
 	for(int i = 0; i < 32; i += 4)
 		SHELL_PRINT("GPR %08X %08X %08X %08X\n", r->r[i], r->r[i+1], r->r[i+2], r->r[i+3]);
 
-	if(!sceKernelReferThreadStatus(ctx->thid, &t) && user_range((unsigned)t.stack, t.stackSize)
+	PspSysmemPartitionInfo ram = { .size = sizeof(ram) };
+	if(sceKernelQueryMemoryPartitionInfo(2, &ram) != 0)
+		return;
+
+	if(!sceKernelReferThreadStatus(ctx->thid, &t) &&
+		user_range(ram.startaddr, ram.memsize, (unsigned)t.stack, t.stackSize)
 		&& sp >= (unsigned)t.stack && !(sp & 3))
 		top = (unsigned)t.stack + t.stackSize;
 
-	for(int depth = 0; depth < 16 && user_range(pc, 4); depth++)
+	for(int depth = 0; depth < 16 && user_range(ram.startaddr, ram.memsize, pc, 4); depth++)
 	{
 		SceKernelModuleInfo m;
 		SceUID uid = refer_module_by_addr(pc, &m);
-		if(uid < 0 || !user_range(m.text_addr, m.text_size) || pc < m.text_addr ||
-			pc + 4 > m.text_addr + m.text_size)
+		if(uid < 0 || !user_range(ram.startaddr, ram.memsize, m.text_addr, m.text_size) ||
+			pc < m.text_addr || pc + 4 > m.text_addr + m.text_size)
 			break;
 
 		SHELL_PRINT("FRAME %08X %08X %08X %08X\n", uid, m.text_addr, pc, sp);

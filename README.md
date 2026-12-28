@@ -144,7 +144,8 @@ Each numeric field is eight hexadecimal digits. The records below are in wire or
   saved EPC. Caller PCs point at the call instruction (saved RA minus eight).
 
 The stack walk is a best-effort diagnostic for fixed-size MIPS frames with a saved RA.
-It only reads validated ranges within the first 24 MiB of user RAM. Optimized code,
+It checks the actual bounds of user partition 2, the thread stack and each module's text.
+If the partition query fails, only the captured registers are returned. Optimized code,
 leaf functions, corrupt stacks and unusual prologues can truncate or mislead the walk.
 The captured registers are still available when no frame can be recovered.
 
@@ -156,8 +157,13 @@ shutdown before their code can safely be unloaded.
 
 `devstat` returns a `DEV1` row with model ID, CPU and bus MHz, external power,
 battery present, charging, charge percent, millivolts and temperature in Celsius.
-Negative signed values indicate unavailable readings. Model lookup is optional
-to keep PSPLink loadable on firmware without that export.
+Negative signed values indicate unavailable readings. Firmware 6.60 and 6.61 use
+different [export IDs](https://github.com/uofw/uofwinst/blob/master/SystemControl/nid_660_data.c)
+from the legacy SDK. Runtime lookup checks those IDs first on these versions.
+When the power service cannot supply battery temperature, PSPLink tries the
+[Syscon battery API](https://github.com/uofw/uofw/blob/master/src/syscon/syscon.c).
+Some controllers do not support this measurement. In that case the interactive
+`power` command displays `unavailable` and the snapshot retains a negative sentinel.
 
 `userop` accepts a single colon-separated argument. UIDs and offsets are eight
 hex digits without a prefix. It rejects startup modules, privileged modules and
@@ -193,9 +199,10 @@ These commands access the actual filesystem and do not provide an undo operation
 
 Build the standalone probe with `make -C tests/psp`. It exports `module_stop` and runs
 a worker that calls `probe_tick` every 100 ms. Run
-`psp-nm -n -S --defined-only tests/psp/lifecycle.elf` to find its text offset.
+`psp-nm -n -S --defined-only tests/psp/lifecycle.elf` to find the text offset of `probe_checkpoint`.
 On a dedicated test setup load `lifecycle.prx`, check for `LifecycleProbe` in
 `modlist` and `ProbeWorker` in `thlist`. Optionally set a one-shot breakpoint on
-`probe_tick`, inspect the resulting exception and resume it. Stop the module, verify
+`probe_checkpoint` inside `probe_tick`, after its return address has been saved.
+Check for frames in `probe_tick` and its caller `run` using `exstat`, then resume. Stop the module, verify
 the worker is gone, unload it and verify the module disappears. Load it again and
 check that PSPLink stayed connected throughout. Always use the current UID.

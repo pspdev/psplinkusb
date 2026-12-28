@@ -7,9 +7,12 @@ static SceUID worker = -1;
 static volatile int stopping;
 static volatile unsigned ticks;
 
-/* A predictable breakpoint target in the unstripped ELF. */
+/* Break after the call so the compiler has saved RA on the worker stack.
+ * The label marks a PC inside probe_tick without hardcoding a GCC offset. */
 __attribute__((noinline)) void probe_tick(void)
 {
+	sceKernelDelayThread(100000);
+	__asm__ volatile(".globl probe_checkpoint\nprobe_checkpoint:" ::: "memory");
 	ticks++;
 }
 
@@ -18,10 +21,7 @@ static int run(SceSize size, void *args)
 	(void)size;
 	(void)args;
 	while(!stopping)
-	{
 		probe_tick();
-		sceKernelDelayThread(100000);
-	}
 	return 0;
 }
 

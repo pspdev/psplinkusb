@@ -3,6 +3,31 @@
 #include <ctype.h>
 #include <string.h>
 #include <pspkernel.h>
+#include <stdint.h>
+#include "../psplink/libs.h"
+
+static unsigned firmware, model_nid, syscon_nid;
+static int power_temp, syscon_result, syscon_value, syscon_calls;
+
+static unsigned sceKernelDevkitVersion(void) { return firmware; }
+static int read_model(void) { return 4; }
+static int read_temperature(int *temp)
+{
+	syscon_calls++;
+	*temp = syscon_value;
+	return syscon_result;
+}
+
+/* Return full native pointers on 64-bit hosts. PSP exports are 32-bit. */
+static uintptr_t mock_export(int uid, const char *name, unsigned nid)
+{
+	if(uid == 1 && !strcmp(name, "SysMemForKernel") && nid == model_nid)
+		return (uintptr_t)read_model;
+	if(uid == 2 && !strcmp(name, "sceSyscon_driver") && nid == syscon_nid)
+		return (uintptr_t)read_temperature;
+	return 0;
+}
+#define libsFindExportByNid mock_export
 
 static int file_size, stops, unloads, stop_result, busy;
 static struct { int flags; unsigned char data[8]; } file;
@@ -38,9 +63,15 @@ int psplinkReferModule(int id, SceKernelModuleInfo *m)
 	m->text_size = 0x100;
 	return id <= 4;
 }
-int refer_module_by_name(const char *name, SceKernelModuleInfo *m) { return -1; }
+int refer_module_by_name(const char *name, SceKernelModuleInfo *m)
+{
+	if(!strcmp(name, "sceSystemMemoryManager"))
+		return 1;
+	if(!strcmp(name, "sceSYSCON_Driver"))
+		return 2;
+	return -1;
+}
 int refer_module_by_addr(unsigned addr, SceKernelModuleInfo *m) { return -1; }
-unsigned libsFindExportByNid(int uid, const char *name, unsigned nid) { return 0; }
 struct PsplinkContext *exceptionByIndex(const char *arg) { return NULL; }
 void exceptionResume(struct PsplinkContext *ctx, int cont) { assert(0); }
 int debugUserStep(struct PsplinkContext *ctx, const SceKernelModuleInfo *m) { return 0; }
@@ -68,8 +99,34 @@ static int run(const char *arg)
 	return (!strncmp(arg, "write:", 6) ? msio_cmd : userop_cmd)(1, args, &ret);
 }
 
+static void telemetry(void)
+{
+	firmware = 0x06060110;
+	model_nid = 0x07C586A1;
+	syscon_nid = 0xCE8B6633;
+	assert(device_model() == 4);
+	power_temp = 31;
+	assert(shellBatteryTemperature() == 31 && !syscon_calls);
+	power_temp = (int)0x80000004;
+	syscon_value = 29;
+	assert(shellBatteryTemperature() == 29 && syscon_calls == 1);
+	syscon_result = -1;
+	assert(shellBatteryTemperature() < 0);
+	firmware = 0x06060010;
+	assert(device_model() == 4);
+	firmware = 0x05000010;
+	assert(device_model() < 0 && shellBatteryTemperature() < 0);
+	model_nid = 0x6373995D;
+	syscon_nid = 0x70C10E61;
+	syscon_result = 0;
+	assert(device_model() == 4 && shellBatteryTemperature() == 29);
+	firmware = 0x06060110;
+	assert(device_model() == 4 && shellBatteryTemperature() == 29);
+}
+
 int main(void)
 {
+	telemetry();
 	assert(run("stop:00000001") == CMD_ERROR);
 	assert(run("stop:00000002") == CMD_ERROR);
 	assert(run("stop:00000003") == CMD_ERROR);
