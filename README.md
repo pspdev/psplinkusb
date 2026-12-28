@@ -6,6 +6,11 @@ PSPLINK allows you to start and debug homebrew for the Playstation Portable thro
 
 The usage of psplinkusb was migrated, check it out [here](https://pspdev.github.io/debugging.html).
 
+## Optional MCP host tool
+
+[psplink-mcp](mcp/README.md) connects a local MCP client to an existing USB bridge.
+Build it separately with `make -C mcp`. Close competing clients before device calls.
+
 ## Exiting PSPLink from the PSP
 
 Press **HOME** once while PSPLink is idle to return directly to the XMB.

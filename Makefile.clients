@@ -13,3 +13,28 @@ clean:
 	$(MAKE) -C pspsh clean
 	$(MAKE) -C usbhostfs_pc clean
 	if ( which sdl-config ); then { $(MAKE) -C tools/remotejoy/pcsdl clean; } else { $(MAKE) -C tools/remotejoy/pc clean; } fi
+
+# Optional stdio host tool, independent of the regular client build.
+.PHONY: mcp check-mcp install-mcp clean-mcp
+mcp:
+	$(MAKE) -C mcp all
+check-mcp:
+	$(MAKE) -C mcp check
+install-mcp:
+	$(MAKE) -C mcp install
+clean-mcp:
+	$(MAKE) -C mcp clean
+
+# Rebuildable source tree with the shared wire constants, no local objects.
+.PHONY: mcp-source
+mcp-source:
+	mkdir -p release/pc/mcp/tests/psp release/pc/psplink release/pc/pspsh release/pc/usbhostfs release/pc/tools/remotejoy
+	cp Makefile.clients pspsdk-headers.mk LICENSE release/pc/
+	cp psplink/shellcmd.h release/pc/psplink/
+	cp pspsh/joy.h release/pc/pspsh/
+	cp usbhostfs/usbasync.h release/pc/usbhostfs/
+	cp tools/remotejoy/remotejoy.h release/pc/tools/remotejoy/
+	cp mcp/README.md mcp/Makefile mcp/tools.json release/pc/mcp/
+	cp -R mcp/src release/pc/mcp/
+	cp mcp/tests/integration.c release/pc/mcp/tests/
+	cp mcp/tests/psp/Makefile mcp/tests/psp/main.c release/pc/mcp/tests/psp/

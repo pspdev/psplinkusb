@@ -1,0 +1,23 @@
+name: Check out PSPSDK headers
+description: Fetch pinned PSPSDK headers for native host builds
+outputs:
+  ctrl-dir:
+    description: Controller include directory relative to the repository root
+    value: ${{ steps.header.outputs.dir }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+      with:
+        repository: pspdev/pspsdk
+        ref: 3534a9b29b160016cb6ac70f6e31a275ef0860a0
+        path: .deps/pspsdk
+        sparse-checkout: src/ctrl/pspctrl.h
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+    - id: header
+      shell: bash
+      run: |
+        dir=.deps/pspsdk/src/ctrl
+        test -s "$dir/pspctrl.h"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
