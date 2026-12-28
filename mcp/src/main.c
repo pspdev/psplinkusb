@@ -350,7 +350,7 @@ int main(int argc, char **argv)
 {
 	if (argc == 2 && !strcmp(argv[1], "--version"))
 	{
-		puts("psplink-mcp 0.1.0");
+		puts("psplink-mcp " PSPLINK_MCP_VERSION);
 		return 0;
 	}
 	if (argc == 2 && !strcmp(argv[1], "--help"))

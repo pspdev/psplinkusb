@@ -1,7 +1,7 @@
 WERROR ?= $(if $(filter true 1,$(CI)),1,0)
 
 release: all
-	mksfoex -d MEMSIZE=1 'PSPLink v3.2.1' PARAM.SFO
+	mksfoex -d MEMSIZE=1 'PSPLink v4.0.0' PARAM.SFO
 	pack-pbp EBOOT.PBP PARAM.SFO psplink.png NULL NULL NULL NULL psplink_boot.prx NULL
 
 clean_release:
