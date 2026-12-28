@@ -1125,12 +1125,13 @@ static int modstop_cmd(int argc, char **argv, unsigned int *vRet)
 	if(uid >= 0)
 	{
 		SceUID uid_ret;
-		int status;
+		int status = 0;
 
 		uid_ret = sceKernelStopModule(uid, 0, NULL, &status, NULL);
 		SHELL_PRINT("Module Stop 0x%08X Status 0x%08X\n", uid_ret, status);
 
-		ret = CMD_OK;
+		*vRet = uid_ret;
+		ret = uid_ret < 0 ? CMD_ERROR : CMD_OK;
 	}
 	else
 	{
@@ -1154,7 +1155,8 @@ static int modunld_cmd(int argc, char **argv, unsigned int *vRet)
 		uid_ret = sceKernelUnloadModule(uid);
 		SHELL_PRINT("Module Unload 0x%08X\n", uid_ret);
 
-		ret = CMD_OK;
+		*vRet = uid_ret;
+		ret = uid_ret < 0 ? CMD_ERROR : CMD_OK;
 	}
 	else
 	{
@@ -1174,13 +1176,20 @@ static int modstun_cmd(int argc, char **argv, unsigned int *vRet)
 	if(uid >= 0)
 	{
 		SceUID stop, unld;
-		int status;
+		int status = 0;
 
 		stop = sceKernelStopModule(uid, 0, NULL, &status, NULL);
+		if(stop < 0)
+		{
+			*vRet = stop;
+			SHELL_PRINT("Module Stop 0x%08X Status 0x%08X\n", stop, status);
+			return CMD_ERROR;
+		}
 		unld = sceKernelUnloadModule(uid);
 		SHELL_PRINT("Module Stop/Unload 0x%08X/0x%08X Status 0x%08X\n", stop, unld, status);
 
-		ret = CMD_OK;
+		*vRet = unld;
+		ret = unld < 0 ? CMD_ERROR : CMD_OK;
 	}
 	else
 	{
@@ -3485,9 +3494,70 @@ static int modaddr_cmd(int argc, char **argv, unsigned int *vRet)
 	return CMD_OK;
 }
 
+/* Fixed-width snapshots for shell clients. Encode names so whitespace and
+ * shell framing bytes in a module/thread name cannot create records. */
+static void print_stat_name(const char *name, unsigned size)
+{
+	static const char hex[] = "0123456789ABCDEF";
+	char buf[65];
+	unsigned n = 0;
+	while(n < size && n < 32 && name[n])
+	{
+		unsigned ch = (unsigned char) name[n];
+		buf[2*n] = hex[ch >> 4];
+		buf[2*n+1] = hex[ch & 15];
+		n++;
+	}
+	buf[2*n] = 0;
+	SHELL_PRINT("NAME %s\n", n ? buf : "-");
+}
+
+static int modstat_cmd(int argc, char **argv, unsigned int *vRet)
+{
+	SceKernelModuleInfo m;
+	SceUID uid = get_module_uid(argv[0]);
+	if(uid < 0 || !psplinkReferModule(uid, &m))
+		return CMD_ERROR;
+
+	SHELL_PRINT("MOD1 %08X %08X %08X %08X %08X %08X %08X %08X\n",
+		uid, m.attribute, m.entry_addr, m.gp_value, m.text_addr, m.text_size, m.data_size, m.bss_size);
+	print_stat_name(m.name, sizeof(m.name));
+	return CMD_OK;
+}
+
+static int thstat_cmd(int argc, char **argv, unsigned int *vRet)
+{
+	SceKernelThreadInfo t = { .size = sizeof(t) };
+	SceUID uid = get_thread_uid(argv[0], (ReferFunc) pspSdkReferThreadStatusByName);
+	if(uid < 0 || sceKernelReferThreadStatus(uid, &t) < 0)
+		return CMD_ERROR;
+
+	SHELL_PRINT("THR1 %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X\n",
+		uid, t.attr, t.status, (unsigned)t.entry, (unsigned)t.stack, t.stackSize,
+		t.initPriority, t.currentPriority, t.waitType, t.waitId, t.runClocks.hi, t.runClocks.low);
+	print_stat_name(t.name, sizeof(t.name));
+	return CMD_OK;
+}
+
+static int exstat_cmd(int argc, char **argv, unsigned int *vRet)
+{
+	struct PsplinkContext *ctx = exceptionByIndex(argv[0]);
+	if(!ctx)
+		return CMD_ERROR;
+	exceptionSnapshot(ctx);
+	return CMD_OK;
+}
+
 static int exprint_cmd(int argc, char **argv, unsigned int *vRet)
 {
-	exceptionPrint(NULL);
+	struct PsplinkContext *ctx = g_currex;
+	if(argc)
+	{
+		ctx = exceptionByIndex(argv[0]);
+		if(!ctx)
+			return CMD_ERROR;
+	}
+	exceptionPrint(ctx);
 
 	return CMD_OK;
 }

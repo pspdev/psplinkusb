@@ -27,3 +27,11 @@ idle_exit:
 	@bin=$$(mktemp /tmp/psplinkusb-idle_exit-test.XXXXXX); \
 	trap 'rm -f "$$bin"' EXIT; \
 	$(CC) -Wall $(if $(filter 1,$(WERROR)),-Werror) -O1 -g -o "$$bin" idle_exit_test.c && "$$bin"
+
+.PHONY: unwind
+test: unwind
+
+unwind:
+	@bin=$$(mktemp /tmp/psplinkusb-unwind-test.XXXXXX); \
+	trap 'rm -f "$$bin"' EXIT; \
+	$(CC) -Wall -Werror -O2 -o "$$bin" unwind_test.c && "$$bin"

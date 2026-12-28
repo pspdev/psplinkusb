@@ -124,3 +124,30 @@ The standalone `usbhostfs_pc` build does not require the controller header.
  - (c) pspdev 2010-2020
 
 PSPLINK is licensed under the BSD license, see [LICENSE](LICENSE) file for details.
+
+### Shell snapshots for automation
+
+Use `modstat UID`, `thstat UID` and `exstat INDEX` for line-oriented diagnostic records.
+The existing `modinfo`, `thinfo` and `exprint` commands remain available for interactive use.
+Use the index from `exlist` (0–7). Neither `exstat` nor `exprint INDEX` changes the selected context.
+
+Each numeric field is eight hexadecimal digits. The records below are in wire order.
+
+- `MOD1` carries UID, attributes, entry, GP, text address, text bytes, data bytes and BSS bytes.
+- `THR1` carries UID, attributes, status, entry, stack address, stack bytes, initial priority,
+  current priority, wait type, wait ID and the high and low words of the run clock.
+- Both records are followed by `NAME` with the raw name encoded as hex or `-` for an empty name.
+- `EX1` carries thread UID, EPC, cause, bad address, status, HI, LO, exception type and DRCNTL.
+  Eight `GPR` rows of four words follow, in register order. Normal exceptions use cause and
+  bad address. Debug exceptions use DRCNTL.
+- Zero to sixteen `FRAME` rows carry module UID, text base, PC and SP. The first PC is the
+  saved EPC. Caller PCs point at the call instruction (saved RA minus eight).
+
+The stack walk is a best-effort diagnostic for fixed-size MIPS frames with a saved RA.
+It only reads validated ranges within the first 24 MiB of user RAM. Optimized code,
+leaf functions, corrupt stacks and unusual prologues can truncate or mislead the walk.
+The captured registers are still available when no frame can be recovered.
+
+`modstop`, `modunld` and `modstun` report kernel failures through the shell error response.
+A failed stop aborts the combined operation. Applications must implement cooperative
+shutdown before their code can safely be unloaded.

@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "exception.h"
+#include "unwind.h"
 #include "util.h"
 #include "psplink.h"
 #include "debug.h"
@@ -184,6 +185,15 @@ static const char *exception_cause(struct PsplinkContext *pCtx)
 	return excause;
 }
 
+/* Inspect a slot without changing which thread a subsequent resume targets. */
+struct PsplinkContext *exceptionByIndex(const char *arg)
+{
+	if(!g_list || !arg || arg[0] < '0' || arg[0] >= '0' + PSPLINK_MAX_CONTEXT || arg[1])
+		return NULL;
+	struct PsplinkContext *ctx = &g_list[arg[0] - '0'];
+	return ctx->valid ? ctx : NULL;
+}
+
 /* Print the current exception */
 void exceptionPrint(struct PsplinkContext *ctx)
 {
@@ -191,6 +201,7 @@ void exceptionPrint(struct PsplinkContext *ctx)
 	SceKernelModuleInfo mod;
 	SceKernelThreadInfo thread;
 	unsigned int addr;
+	int have_mod = 0;
 
 	if(ctx == NULL)
 	{
@@ -227,13 +238,14 @@ void exceptionPrint(struct PsplinkContext *ctx)
 			enable_kprintf(0);
 			if(!g_QueryModuleInfo(pMod->modid, &mod))
 			{
+				have_mod = 1;
 				SHELL_PRINT("Mod Name  - %s\n", mod.name);
 			}
 			enable_kprintf(1);
 		}
 
 		SHELL_PRINT("EPC       - 0x%08X\n", ctx->regs.epc);
-		if(g_currex->regs.type == PSPLINK_EXTYPE_NORMAL)
+		if(ctx->regs.type == PSPLINK_EXTYPE_NORMAL)
 		{
 			SHELL_PRINT("Cause     - 0x%08X\n", ctx->regs.cause);
 			SHELL_PRINT("BadVAddr  - 0x%08X\n", ctx->regs.badvaddr);
@@ -244,12 +256,54 @@ void exceptionPrint(struct PsplinkContext *ctx)
 		}
 
 		SHELL_PRINT("Status    - 0x%08X\n", ctx->regs.status);
-		SHELL_PRINT("Address   - 0x%08X\n", ctx->regs.epc-mod.text_addr);
+		if(have_mod)
+			SHELL_PRINT("Address   - 0x%08X\n", addr - mod.text_addr);
 		exceptionPrintCPURegs(ctx->regs.r);
 	}
 	else
 	{
 		SHELL_PRINT("No exception occurred\n");
+	}
+}
+
+/* Only walk ordinary user RAM. Never dereference a raw EPC, return address
+ * or stack pointer before checking its containing object and address range. */
+static int user_range(unsigned base, unsigned size)
+{
+	return !(base & 3) && base >= 0x08800000 && base < 0x0a000000 &&
+		size <= 0x0a000000 - base;
+}
+
+void exceptionSnapshot(const struct PsplinkContext *ctx)
+{
+	const PsplinkRegBlock *r = &ctx->regs;
+	SceKernelThreadInfo t = { .size = sizeof(t) };
+	unsigned pc = r->epc, sp = r->r[29];
+	unsigned top = 0;
+	SHELL_PRINT("EX1 %08X %08X %08X %08X %08X %08X %08X %08X %08X\n",
+		ctx->thid, r->epc, r->cause, r->badvaddr, r->status, r->hi, r->lo, r->type, ctx->drcntl);
+	for(int i = 0; i < 32; i += 4)
+		SHELL_PRINT("GPR %08X %08X %08X %08X\n", r->r[i], r->r[i+1], r->r[i+2], r->r[i+3]);
+
+	if(!sceKernelReferThreadStatus(ctx->thid, &t) && user_range((unsigned)t.stack, t.stackSize)
+		&& sp >= (unsigned)t.stack && !(sp & 3))
+		top = (unsigned)t.stack + t.stackSize;
+
+	for(int depth = 0; depth < 16 && user_range(pc, 4); depth++)
+	{
+		SceKernelModuleInfo m;
+		SceUID uid = refer_module_by_addr(pc, &m);
+		if(uid < 0 || !user_range(m.text_addr, m.text_size) || pc < m.text_addr ||
+			pc + 4 > m.text_addr + m.text_size)
+			break;
+
+		SHELL_PRINT("FRAME %08X %08X %08X %08X\n", uid, m.text_addr, pc, sp);
+		unsigned used, ra;
+		if(sp >= top || !caller_frame((const unsigned *)m.text_addr, (pc - m.text_addr)/4,
+			(const unsigned *)sp, (top - sp)/4, &used, &ra) || ra < 8)
+			break;
+		sp += used * 4;
+		pc = ra - 8; /* MIPS return address follows the branch delay slot. */
 	}
 }
 
