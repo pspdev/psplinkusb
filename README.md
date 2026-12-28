@@ -188,3 +188,14 @@ These commands access the actual filesystem and do not provide an undo operation
   128 bytes. A failed operation may have written a partial file.
 - Replace `list` with `mkdir`, `remove` or `rmdir` to create one directory,
   delete one file or remove one empty directory respectively.
+
+### Testing a cooperative homebrew
+
+Build the standalone probe with `make -C tests/psp`. It exports `module_stop` and runs
+a worker that calls `probe_tick` every 100 ms. Run
+`psp-nm -n -S --defined-only tests/psp/lifecycle.elf` to find its text offset.
+On a dedicated test setup load `lifecycle.prx`, check for `LifecycleProbe` in
+`modlist` and `ProbeWorker` in `thlist`. Optionally set a one-shot breakpoint on
+`probe_tick`, inspect the resulting exception and resume it. Stop the module, verify
+the worker is gone, unload it and verify the module disappears. Load it again and
+check that PSPLink stayed connected throughout. Always use the current UID.

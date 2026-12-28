@@ -29,6 +29,7 @@ jobs:
       run: |
         make -C pspsh/tests test
         make -C tests unwind client
+        make -C tests/psp
         make -C tools/remotejoy/tests/psp
 
     - name: Upload artifacts
