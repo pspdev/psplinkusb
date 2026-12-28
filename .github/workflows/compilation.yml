@@ -28,7 +28,7 @@ jobs:
     - name: Test pspsh and compile the RemoteJoy controller probe
       run: |
         make -C pspsh/tests test
-        make -C tests unwind
+        make -C tests unwind client
         make -C tools/remotejoy/tests/psp
 
     - name: Upload artifacts

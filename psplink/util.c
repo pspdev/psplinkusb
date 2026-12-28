@@ -804,7 +804,7 @@ static unsigned int get_callback_addr(SceUID uid)
 	return addr;
 }
 
-int psplinkReferThreadsByModule(int type, SceUID modid, SceUID *uids, int max)
+static int module_members(int type, SceUID modid, SceUID *uids, int max, int strict)
 {
 	SceUID thids[100];
 	SceKernelModuleInfo modinfo;
@@ -817,7 +817,9 @@ int psplinkReferThreadsByModule(int type, SceUID modid, SceUID *uids, int max)
 	memset(thids, 0, sizeof(thids));
 	if(sceKernelGetThreadmanIdList(type, thids, 100, &count) >= 0)
 	{
-		for(i = 0; i < count; i++)
+		if(strict && count >= 100)
+			return -1;
+		for(i = 0; i < count && i < 100; i++)
 		{
 			switch(type)
 			{
@@ -829,6 +831,8 @@ int psplinkReferThreadsByModule(int type, SceUID modid, SceUID *uids, int max)
 						 break;
 			};
 
+			if(strict && !addr)
+				return -1;
 			if(refer_module_by_addr(addr, &modinfo) == modid)
 			{
 				if(ret < max)
@@ -839,7 +843,21 @@ int psplinkReferThreadsByModule(int type, SceUID modid, SceUID *uids, int max)
 		}
 	}
 
+	else if(strict)
+		return -1;
 	return ret;
+}
+
+int psplinkReferThreadsByModule(int type, SceUID modid, SceUID *uids, int max)
+{
+	return module_members(type, modid, uids, max, 0);
+}
+
+int moduleHasReferences(SceUID uid)
+{
+	SceUID match;
+	return module_members(SCE_KERNEL_TMID_Thread, uid, &match, 1, 1) ||
+		module_members(SCE_KERNEL_TMID_Callback, uid, &match, 1, 1);
 }
 
 SceUID psplinkReferModuleByName(const char *name, SceKernelModuleInfo *info)

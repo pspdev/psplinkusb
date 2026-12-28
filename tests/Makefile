@@ -35,3 +35,11 @@ unwind:
 	@bin=$$(mktemp /tmp/psplinkusb-unwind-test.XXXXXX); \
 	trap 'rm -f "$$bin"' EXIT; \
 	$(CC) -Wall -Werror -O2 -o "$$bin" unwind_test.c && "$$bin"
+
+.PHONY: client
+test: client
+
+client:
+	@bin=$$(mktemp /tmp/psplinkusb-client-test.XXXXXX); \
+	trap 'rm -f "$$bin"' EXIT; \
+	$(CC) -Wall -Werror -O2 -Iclient_stubs -o "$$bin" client_test.c && "$$bin"

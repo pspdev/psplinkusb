@@ -4465,9 +4465,19 @@ int shellExecute(int argc, char **argv, unsigned int *vRet)
 
 /* Take the baseline after PSPLink initialization, before modload.ini. */
 static SceUID startup_modules[IDLE_MODULE_LIMIT];
-static int startup_count;
+static int startup_count, idle_enabled;
 static SceUID idle_lock = -1;
 static int home_armed;
+
+int shellStartupModule(int uid)
+{
+	if(startup_count <= 0)
+		return 1;
+	for(int i = 0; i < startup_count; i++)
+		if(startup_modules[i] == uid)
+			return 1;
+	return 0;
+}
 
 static int module_snapshot(SceUID *ids)
 {
@@ -4478,9 +4488,10 @@ static int module_snapshot(SceUID *ids)
 	return count;
 }
 
-void shellInitIdleExit(void)
+void shellInitModules(int idle_exit)
 {
 	startup_count = module_snapshot(startup_modules);
+	idle_enabled = idle_exit;
 }
 
 /* The shell may be blocked in usbWaitForConnect even with no cable attached. */
@@ -4511,7 +4522,7 @@ static int idle_exit_thread(SceSize args, void *argp)
 
 static void start_idle_exit(void)
 {
-	if(startup_count <= 0)
+	if(!idle_enabled || startup_count <= 0)
 		return;
 	idle_lock = sceKernelCreateSema("PspLinkIdle", 0, 1, 1, NULL);
 	if(idle_lock < 0)

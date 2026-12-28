@@ -262,6 +262,9 @@ struct sh_command
 	SHELL_CMD("config", NULL, config_cmd, 0, "Print the configuration file settings", "", "") \
 	SHELL_CMD("confset", NULL, confset_cmd, 1, "Set a configuration value", "", "name [value]") \
 	SHELL_CMD("confdel", NULL, confdel_cmd, 1, "Delete a configuration value", "", "name") \
+	SHELL_CMD("msio", NULL, msio_cmd, 1, "Bounded Memory Stick operations", "", "operation:parameters:relative-path") \
+	SHELL_CMD("userop", NULL, userop_cmd, 1, "Control a user module or breakpoint", "", "stop|unload|list:UID, set|clear:UID:OFFSET, resume|step:INDEX") \
+	SHELL_CMD("devstat", NULL, devstat_cmd, 0, "Print model, clocks and battery snapshot", "", "") \
 	SHELL_CMD("power", NULL, power_cmd, 0, "Print power information", "", "") \
 	SHELL_CMD("poweroff", NULL, poweroff_cmd, 0, "Power off the PSP", "", "") \
 	SHELL_CMD("clock", NULL, clock_cmd, 3, "Set the clock frequencies", "", "cpu ram bus") \

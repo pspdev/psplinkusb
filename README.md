@@ -151,3 +151,40 @@ The captured registers are still available when no frame can be recovered.
 `modstop`, `modunld` and `modstun` report kernel failures through the shell error response.
 A failed stop aborts the combined operation. Applications must implement cooperative
 shutdown before their code can safely be unloaded.
+
+### Device status and bounded shell operations
+
+`devstat` returns a `DEV1` row with model ID, CPU and bus MHz, external power,
+battery present, charging, charge percent, millivolts and temperature in Celsius.
+Negative signed values indicate unavailable readings. Model lookup is optional
+to keep PSPLink loadable on firmware without that export.
+
+`userop` accepts a single colon-separated argument. UIDs and offsets are eight
+hex digits without a prefix. It rejects startup modules, privileged modules and
+targets outside user RAM. The startup snapshot is taken even with `idleexit=0`.
+These checks identify eligible modules by location and attributes. They cannot
+establish who authored a module. Use a dedicated test console.
+
+- `userop stop:01234567` requests a cooperative stop. `userop unload:01234567`
+  requests unload after shutdown. Both reject active breakpoints in the module.
+  Unload also checks for remaining threads and callbacks with entry points in
+  the module. This cannot detect all references. Never unload code still in use.
+- `userop set:01234567:00000040` sets a one-shot software breakpoint 64 bytes
+  into the text section. Use `clear` with the same arguments to remove it early.
+  `userop list:01234567` prints address, offset and flags for each breakpoint.
+- `userop step:0` and `userop resume:0` target decimal exception slot 0.
+  Single-step rejects destinations outside the current module. Inspect the
+  context before resuming. A faulting instruction may immediately fault again.
+
+`msio` uses Memory Stick paths relative to `ms0:/`. Example operations follow.
+These commands access the actual filesystem and do not provide an undo operation.
+
+- `msio list:00000000:PSP/TEST` lists up to 128 entries with hex-encoded names.
+  The final record is `MORE` if truncated and `END` otherwise.
+- `msio read:00000000:PSP/TEST/save.dat` reads up to 4096 bytes as hex from
+  the given byte offset. The result ends with `END`.
+- `msio write:00000000,0102:PSP/TEST/save.dat` creates a new file.
+  A nonzero offset appends only at the current end. Each write accepts up to
+  128 bytes. A failed operation may have written a partial file.
+- Replace `list` with `mkdir`, `remove` or `rmdir` to create one directory,
+  delete one file or remove one empty directory respectively.

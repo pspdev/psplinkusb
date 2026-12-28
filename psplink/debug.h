@@ -70,6 +70,7 @@ int debugBreakThread(SceUID uid);
 void debugDisableHW();
 
 /* For internal use only */
+int debugUserStep(struct PsplinkContext *ctx, const SceKernelModuleInfo *module);
 void debugStep(struct PsplinkContext *ctx, int skip);
 void debugClearException(struct PsplinkContext *ctx);
 int debugHandleException(struct PsplinkContext *ctx);
