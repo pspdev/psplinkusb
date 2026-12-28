@@ -33,18 +33,23 @@ jobs:
       - name: Install host libraries on macOS
         if: runner.os == 'macOS'
         run: brew install pkgconf jansson libpng
-      - name: Fetch pinned controller header
-        run: |
-          mkdir -p .deps
-          curl -fsSL https://raw.githubusercontent.com/pspdev/pspsdk/3534a9b29b160016cb6ac70f6e31a275ef0860a0/src/ctrl/pspctrl.h -o .deps/pspctrl.h
+      - name: Check out pinned PSPSDK controller header
+        uses: actions/checkout@v4
+        with:
+          repository: pspdev/pspsdk
+          ref: 3534a9b29b160016cb6ac70f6e31a275ef0860a0
+          path: .deps/pspsdk
+          sparse-checkout: src/ctrl/pspctrl.h
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - run: make -C mcp -j2 WITH_JOY=0 check
-      - run: make -C mcp -j2 PSPSDK_CTRL_DIR=../.deps check install DESTDIR="$RUNNER_TEMP/stage" PREFIX=/usr
+      - run: make -C mcp -j2 PSPSDK_CTRL_DIR=../.deps/pspsdk/src/ctrl check install DESTDIR="$RUNNER_TEMP/stage" PREFIX=/usr
       - run: "$RUNNER_TEMP/stage/usr/bin/psplink-mcp --version"
       - name: Sanitizers
         if: runner.os == 'Linux'
         run: |
           make -C mcp clean
-          make -C mcp -j2 PSPSDK_CTRL_DIR=../.deps CC=clang CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" LDFLAGS="-fsanitize=address,undefined" check
+          make -C mcp -j2 PSPSDK_CTRL_DIR=../.deps/pspsdk/src/ctrl CC=clang CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" LDFLAGS="-fsanitize=address,undefined" check
   sdk:
     runs-on: ubuntu-latest
     container: ghcr.io/pspdev/pspsdk:latest
