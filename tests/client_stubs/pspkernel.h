@@ -19,7 +19,7 @@ typedef struct {
 #define sceIoRemove(path) (-1)
 #define sceIoRmdir(path) (-1)
 #define sceIoRead(fd, bytes, n) (-1)
-#define sceIoClose(fd) 0
+static inline int sceIoClose(int fd) { (void)fd; return 0; }
 #define sceIoLseek32(fd, off, mode) file_size
 #define sceKernelStopModule(uid, n, data, status, opts) (++stops, stop_result)
 #define sceKernelUnloadModule(uid) (++unloads, 0)
