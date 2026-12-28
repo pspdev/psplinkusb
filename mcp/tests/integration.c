@@ -179,7 +179,10 @@ static void handshake(int tools)
 		  "\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}"
 		  "}\n",
 		  to);
-	assert(string_is(json_object_get(result(), "protocolVersion"), "2025-11-25"));
+	json_t *init = result();
+	assert(string_is(json_object_get(init, "protocolVersion"), "2025-11-25"));
+	assert(string_is(json_object_get(json_object_get(init, "serverInfo"), "version"),
+					 PSPLINK_VERSION_NUMBER));
 	fputs("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/"
 		  "initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\"}\n",
 		  to);

@@ -1,8 +1,13 @@
 WERROR ?= $(if $(filter true 1,$(CI)),1,0)
 
+VERSION := $(shell awk -F '"' '/define PSPLINK_VERSION_NUMBER / {print $$2}' ../psplink/version.h)
+
 release: all
-	mksfoex -d MEMSIZE=1 'PSPLink v3.2.1' PARAM.SFO
+	@test -n "$(VERSION)" || { echo "Missing PSPLink version"; exit 1; }
+	mksfoex -d MEMSIZE=1 'PSPLink v$(VERSION)' PARAM.SFO
 	pack-pbp EBOOT.PBP PARAM.SFO psplink.png NULL NULL NULL NULL psplink_boot.prx NULL
+
+main.o: ../psplink/version.h
 
 clean_release:
 	rm -f PARAM.SFO

@@ -1,5 +1,6 @@
 #ifndef PSPLINK_SERVER_H
 #define PSPLINK_SERVER_H
+#include "../../psplink/version.h"
 #include <jansson.h>
 #include <errno.h>
 #include <fcntl.h>
