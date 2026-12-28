@@ -9,9 +9,10 @@
  *
  */
 
-#ifndef __VERSION_H__
-#define __VERSION_H__
+#ifndef PSPLINK_VERSION_H
+#define PSPLINK_VERSION_H
 
-#define PSPLINK_VERSION "v4.0.0"
+#define PSPLINK_VERSION_NUMBER "4.0.1"
+#define PSPLINK_VERSION "v" PSPLINK_VERSION_NUMBER
 
 #endif

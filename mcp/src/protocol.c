@@ -241,7 +241,7 @@ static json_t *identity(void)
 {
 	json_t *o = json_object();
 	json_object_set_new(o, "name", json_string("psplink-mcp"));
-	json_object_set_new(o, "version", json_string(PSPLINK_MCP_VERSION));
+	json_object_set_new(o, "version", json_string(PSPLINK_VERSION_NUMBER));
 	return o;
 }
 

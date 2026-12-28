@@ -30,7 +30,7 @@ clean-mcp:
 mcp-source:
 	mkdir -p release/pc/mcp/tests/psp release/pc/psplink release/pc/pspsh release/pc/usbhostfs release/pc/tools/remotejoy
 	cp Makefile.clients pspsdk-headers.mk LICENSE release/pc/
-	cp psplink/shellcmd.h release/pc/psplink/
+	cp psplink/shellcmd.h psplink/version.h release/pc/psplink/
 	cp pspsh/joy.h release/pc/pspsh/
 	cp usbhostfs/usbasync.h release/pc/usbhostfs/
 	cp tools/remotejoy/remotejoy.h release/pc/tools/remotejoy/

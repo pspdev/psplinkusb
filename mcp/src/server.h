@@ -1,6 +1,6 @@
 #ifndef PSPLINK_SERVER_H
 #define PSPLINK_SERVER_H
-#define PSPLINK_MCP_VERSION "4.0.0"
+#include "../../psplink/version.h"
 #include <jansson.h>
 #include <errno.h>
 #include <fcntl.h>

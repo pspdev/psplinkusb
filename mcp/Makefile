@@ -41,4 +41,4 @@ install: all
 	install -m 755 psplink-mcp "$(DESTDIR)$(PREFIX)/bin/"
 clean:
 	rm -rf build psplink-mcp psplink-mcp.exe
--include $(OBJ:.o=.d)
+-include $(OBJ:.o=.d) $(B)/integration.d
