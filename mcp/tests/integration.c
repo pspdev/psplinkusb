@@ -9,7 +9,8 @@
 #include <sys/wait.h>
 #include <time.h>
 static int listeners[5], sh = -1, port;
-static char tmp[] = "/tmp/psplink-mcp-test-XXXXXX", root[128], manifest[128], prx[128];
+static char tmp[] = "/tmp/psplink-mcp-test-XXXXXX", root[128], manifest[128], symbols[128],
+			prx[128];
 static FILE *to, *from;
 static pid_t child;
 static json_t *doc;
@@ -26,9 +27,16 @@ static void setup(void)
 	assert(f);
 	fputs("test", f);
 	fclose(f);
+	snprintf(symbols, sizeof symbols, "%s/counter.nm", tmp);
+	f = fopen(symbols, "w");
+	assert(f);
+	fputs("00000040 00000010 T paint\n", f);
+	fclose(f);
+	assert(!chmod(symbols, 0600));
 	f = fopen(manifest, "w");
 	assert(f);
-	fputs("{\"builds\":[{\"id\":\"counter\",\"path\":\"counter.prx\"}]}", f);
+	fprintf(f, "{\"builds\":[{\"id\":\"counter\",\"path\":\"counter.prx\",\"symbols\":\"%s\"}]}",
+			symbols);
 	fclose(f);
 	assert(!chmod(manifest, 0600));
 	for (int attempt = 0; attempt < 100; attempt++)
@@ -83,8 +91,10 @@ static void start(bool full)
 			execl("./psplink-mcp", "psplink-mcp", "--base-port", p, (char *)NULL);
 		execl("./psplink-mcp", "psplink-mcp", "--base-port", p, "--host-root", root, "--timeout-ms",
 			  "1500", "--allow-reset", "--enable-logs", "--launch-manifest", manifest,
+			  "--allow-module-control", "--allow-debug", "--ms-root", "ms0:/PSP/TEST",
+			  "--allow-ms-write",
 #if WITH_JOY
-			  "--enable-input",
+			  "--enable-input", "--video-dir", tmp,
 #endif
 			  (char *)NULL);
 		_exit(127);
@@ -423,10 +433,62 @@ static void event(int fd, unsigned type, unsigned value)
 	assert(!memcmp(bytes, want, 12));
 }
 
+static void video_tests(void)
+{
+	call("capture_video", "{\"frames\":3}");
+	modules();
+	int fd = channel(4);
+	event(fd, 5, 0x05000003);
+	unsigned char header[16] = {0xef, 0xcc, 0x9a, 0x90};
+	static unsigned char frame[240 * 136 * 2];
+	le32(header + 8, sizeof frame);
+	for (int mode = 0; mode < 3; mode++)
+	{
+		le32(header + 4, mode);
+		send_all(fd, header, 5);
+		send_all(fd, header + 5, 11);
+		send_all(fd, frame, sizeof frame);
+	}
+	event(fd, 5, 0);
+	close(fd);
+	const char *path = json_string_value(json_object_get(success(), "path"));
+	FILE *video = fopen(path, "rb");
+	char line[128];
+	assert(video && fgets(line, sizeof line, video) && strstr(line, "W240 H136 F10:1"));
+	for (int i = 0; i < 3; i++)
+	{
+		assert(fgets(line, sizeof line, video) && !strcmp(line, "FRAME\n"));
+		for (int j = 0; j < 240 * 136 * 3; j++)
+			assert(fgetc(video) == (j < 240 * 136 ? 16 : 128));
+	}
+	assert(fgetc(video) == EOF);
+	fclose(video);
+	assert(!unlink(path));
+	call("capture_video", "{\"frames\":1}");
+	modules();
+	fd = channel(4);
+	event(fd, 5, 0x05000003);
+	le32(header + 8, UINT32_MAX);
+	send_all(fd, header, sizeof header);
+	event(fd, 5, 0);
+	close(fd);
+	failure("PROTOCOL_ERROR");
+	call("capture_video", "{\"frames\":1}");
+	modules();
+	fd = channel(4);
+	event(fd, 5, 0x05000003);
+	send_all(fd, header, 5);
+	fputs("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/"
+		  "cancelled\",\"params\":{\"requestId\":7}}\n",
+		  to);
+	event(fd, 5, 0);
+	close(fd);
+}
+
 static void interruption(bool terminate)
 {
 	start(true);
-	handshake(15);
+	handshake(34);
 	call("press", "{\"buttons\":[\"cross\"],\"duration_ms\":10000}");
 	modules();
 	int fd = channel(4);
@@ -505,14 +567,159 @@ static void controller(void)
 	close(fd);
 }
 #endif
+static const char snapshot[] =
+	"MOD1 00000042 00000000 08800100 08801000 08800000 00001000 00000040 00000080\n"
+	"NAME 436F756E746572\n";
+
+static void user_test(const char *tool, const char *args, const char *expected,
+					  const char *response_text)
+{
+	call(tool, args);
+	assert(!strcmp(sync_command("userop"), expected));
+	reply(response_text, 0);
+	success();
+}
+
+static void diagnostics_tests(void)
+{
+	const char *uid = "{\"uid\":\"0x00000042\"}";
+	const char *bp = "{\"uid\":\"0x00000042\",\"offset\":64}";
+	call("module_info", "{\"uid\":\"0x0000000G\"}");
+	failure("INVALID_ARGUMENT");
+	call("module_info", uid);
+	assert(!strcmp(sync_command("modstat"), "0x00000042"));
+	reply(snapshot, 0);
+	assert(string_is(json_object_get(success(), "name"), "Counter"));
+	call("module_info", "{\"uid\":\"0x00000043\"}");
+	sync_command("modstat");
+	reply(snapshot, 0);
+	failure("PROTOCOL_ERROR");
+	call("thread_info", uid);
+	sync_command("thstat");
+	reply("THR1 00000042 00000000 00000001 08800010 08900000 00001000 00000018 00000020 "
+		  "00000000 00000000 00000001 00000002\nNAME 4D61696E\n",
+		  0);
+	assert(string_is(json_object_get(success(), "runClocks"), "0x0000000100000002"));
+	call("device_info", "{}");
+	sync_command("devstat");
+	reply("DEV1 00000001 000000DE 0000006F 00000001 00000000 FFFFFFFF FFFFFFFF FFFFFFFF FFFFFFFF\n",
+		  0);
+	json_t *info = success();
+	assert(json_is_null(json_object_get(info, "batteryPercent")));
+	assert(json_integer_value(json_object_get(info, "cpuMHz")) == 222);
+	call("monitor_memory", "{\"samples\":32,\"interval_ms\":1000}");
+	failure("INVALID_ARGUMENT");
+	call("monitor_memory", "{\"samples\":2,\"interval_ms\":100}");
+	for (int i = 0; i < 2; i++)
+	{
+		assert(!strcmp(sync_command("meminfo"), "2"));
+		reply("pid: 2\nMemory Partitions:\n2 | 0x08800000 | 100 | 50 | 40 | 000F |\n", 0);
+	}
+	assert(json_array_size(json_object_get(success(), "samples")) == 2);
+	call("exception_info", "{\"index\":8}");
+	failure("INVALID_ARGUMENT");
+	call("exception_info", "{\"index\":2}");
+	assert(!strcmp(sync_command("exstat"), "2"));
+	reply("EX1 00000042\n", 0);
+	failure("PROTOCOL_ERROR");
+	call("set_breakpoint", "{\"uid\":\"0x00000042\",\"offset\":1}");
+	failure("INVALID_ARGUMENT");
+	user_test("set_breakpoint", bp, "set:00000042:00000040", "BP1 08800040\n");
+	user_test("list_breakpoints", uid, "list:00000042", "BP1 08800040 00000040 00000001\nEND\n");
+	user_test("clear_breakpoint", bp, "clear:00000042:00000040", "BP1 08800040\n");
+	user_test("step", "{\"index\":2}", "step:2", "RESUMED\n");
+	user_test("resume", "{\"index\":2}", "resume:2", "RESUMED\n");
+	// This module predates the MCP session. No launch or manifest match required.
+	call("stop_module", uid);
+	assert(!strcmp(sync_command("userop"), "stop:00000042"));
+	send_all(sh,
+			 "\xff\xfc"
+			 "0x80020148\xfe",
+			 13);
+	failure("PSP_ERROR");
+	user_test("stop_module", uid, "stop:00000042", "OK 00000042\n");
+	user_test("unload_module", uid, "unload:00000042", "OK 00000042\n");
+}
+
+static void symbols_test(void)
+{
+	call("exception_info", "{\"index\":1}");
+	assert(!strcmp(sync_command("exstat"), "1"));
+	char text[1024] =
+		"EX1 00000001 08800044 00000010 00000000 00000002 00000001 00000000 00000000 00000000\n";
+	for (int i = 0; i < 7; i++)
+		strcat(text, "GPR 00000000 00000000 00000000 00000000\n");
+	strcat(text, "GPR 00000000 08900000 00000000 08800088\n"
+				 "FRAME 00000042 08800000 08800044 08900000\n"
+				 "FRAME 00000042 08800000 08800080 08900010\n");
+	reply(text, 0);
+	json_t *data = success(), *frames = json_object_get(data, "frames");
+	assert(json_object_size(json_object_get(data, "registers")) == 32);
+	assert(json_array_size(frames) == 2);
+	assert(string_is(json_object_get(json_array_get(frames, 0), "symbol"), "paint"));
+	assert(json_integer_value(json_object_get(json_array_get(frames, 0), "symbolOffset")) == 4);
+	assert(!json_object_get(json_array_get(frames, 1), "symbol"));
+}
+
+static void files_tests(void)
+{
+	call("remove_file", "{\"path\":\"../other\"}");
+	failure("INVALID_ARGUMENT");
+	call("read_file", "{\"path\":\"flash0:/x\"}");
+	failure("INVALID_ARGUMENT");
+	call("write_file", "{\"path\":\"demo\",\"hex\":\"gg\"}");
+	failure("INVALID_ARGUMENT");
+	call("list_files", "{}");
+	assert(!strcmp(sync_command("msio"), "list:00000000:PSP/TEST"));
+	reply("FILE 00000000 00000002 64656D6F\nEND\n", 0);
+	assert(json_array_size(json_object_get(success(), "entries")) == 1);
+	call("read_file", "{\"path\":\"demo\"}");
+	assert(!strcmp(sync_command("msio"), "read:00000000:PSP/TEST/demo"));
+	reply("DATA 00FF\nEND\n", 0);
+	assert(string_is(json_object_get(success(), "hex"), "00FF"));
+	call("write_file", "{\"path\":\"x\",\"hex\":\"00FF\"}");
+	assert(!strcmp(sync_command("msio"), "write:00000000,00FF:PSP/TEST/x"));
+	reply("OK\n", 0);
+	assert(json_integer_value(json_object_get(success(), "nextOffset")) == 2);
+	char arg[320];
+	snprintf(arg, sizeof arg, "{\"path\":\"demo\",\"hex\":\"%0260d\"}", 0);
+	call("write_file", arg);
+	assert(!strncmp(sync_command("msio"), "write:00000000,", 15));
+	reply("OK\n", 0);
+	assert(!strcmp(command("msio"), "write:00000080,0000:PSP/TEST/demo"));
+	send_all(sh,
+			 "\xff\xfc"
+			 "0x80020148\xfe",
+			 13);
+	failure("PSP_ERROR");
+	const char *tools[] = {"remove_file", "make_directory", "remove_directory"};
+	const char *ops[] = {"remove", "mkdir", "rmdir"};
+	for (int i = 0; i < 3; i++)
+	{
+		call(tools[i], "{\"path\":\"x\"}");
+		snprintf(arg, sizeof arg, "%s:00000000:PSP/TEST/x", ops[i]);
+		assert(!strcmp(sync_command("msio"), arg));
+		reply("OK\n", 0);
+		success();
+	}
+}
+
 int main(void)
 {
 	alarm(getenv("MCP_SOAK") ? 300 : 45);
 	setup();
 	start(false);
-	handshake(6);
+	handshake(11);
 	fputs("{\"jsonrpc\":\"2.0\",\"id\":9007199254740993,\"method\":\"ping\"}\n", to);
 	assert(json_integer_value(json_object_get(response(), "id")) == INT64_C(9007199254740993));
+	const char *hidden[] = {"stop_module", "unload_module", "set_breakpoint", "resume",
+							"list_files",  "write_file",	"capture_video"};
+	for (size_t i = 0; i < countof(hidden); i++)
+	{
+		call(hidden[i], "{}");
+		assert(json_integer_value(json_object_get(json_object_get(response(), "error"), "code")) ==
+			   -32602);
+	}
 	call("reset", "{}");
 	assert(json_integer_value(json_object_get(json_object_get(response(), "error"), "code")) ==
 		   -32602);
@@ -526,7 +733,7 @@ int main(void)
 		   -32600);
 	finish();
 	start(true);
-	handshake(WITH_JOY ? 15 : 11);
+	handshake(WITH_JOY ? 34 : 29);
 	fputs("{\"jsonrpc\":\"2.0\",\"id\":\"L\",\"method\":\"tools/"
 		  "list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/"
 		  "protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}\n",
@@ -551,6 +758,8 @@ int main(void)
 	reply("Version: 6.6.1 (0x06060110)\r\n", 0);
 	assert(string_is(json_object_get(success(), "firmware"), "6.6.1"));
 	memory_tests();
+	diagnostics_tests();
+	files_tests();
 	call("list_modules", "{}");
 	modules();
 	assert(json_array_size(json_object_get(success(), "modules")) == 2);
@@ -564,6 +773,7 @@ int main(void)
 	assert(json_array_size(json_object_get(success(), "exceptions")) == 1);
 	picture(false);
 #if WITH_JOY
+	video_tests();
 	controller();
 #endif
 	picture(true);
@@ -579,7 +789,10 @@ int main(void)
 	mapping(true);
 	command("ld");
 	reply("Load/Start host0:/counter.prx UID: 0x00000042\r\n", 66);
+	assert(!strcmp(command("modstat"), "0x00000042"));
+	reply(snapshot, 0);
 	assert(string_is(json_object_get(success(), "uid"), "0x00000042"));
+	symbols_test();
 	call("launch", "{\"id\":\"counter\"}");
 	mapping(true);
 	command("ld");
@@ -644,7 +857,7 @@ int main(void)
 	json_decref(doc);
 	for (int i = 0; i < 5; i++)
 		close(listeners[i]);
-	assert(!unlink(prx) && !unlink(manifest) && !rmdir(root) && !rmdir(tmp));
+	assert(!unlink(prx) && !unlink(manifest) && !unlink(symbols) && !rmdir(root) && !rmdir(tmp));
 	puts("PSPLink MCP integration passed");
 	return 0;
 }

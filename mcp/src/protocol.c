@@ -25,7 +25,26 @@ bool load_schema(void)
 											[LAUNCH] = "psp_launch",
 											[RESET] = "psp_reset",
 											[LOGS] = "psp_get_logs",
-											[WAIT_OUTPUT] = "psp_wait_for_output"};
+											[WAIT_OUTPUT] = "psp_wait_for_output",
+											[MODULE_INFO] = "psp_module_info",
+											[THREAD_INFO] = "psp_thread_info",
+											[EXCEPTION_INFO] = "psp_exception_info",
+											[STOP_MODULE] = "psp_stop_module",
+											[UNLOAD_MODULE] = "psp_unload_module",
+											[DEVICE_INFO] = "psp_device_info",
+											[MONITOR] = "psp_monitor_memory",
+											[LIST_FILES] = "psp_list_files",
+											[READ_FILE] = "psp_read_file",
+											[WRITE_FILE] = "psp_write_file",
+											[MKDIR] = "psp_make_directory",
+											[REMOVE_FILE] = "psp_remove_file",
+											[RMDIR] = "psp_remove_directory",
+											[VIDEO] = "psp_capture_video",
+											[LIST_BP] = "psp_list_breakpoints",
+											[SET_BP] = "psp_set_breakpoint",
+											[CLEAR_BP] = "psp_clear_breakpoint",
+											[RESUME] = "psp_resume",
+											[STEP] = "psp_step"};
 	if (json_array_size(definitions) != TOOL_COUNT)
 		return false;
 	for (size_t i = 0; i < TOOL_COUNT; i++)
@@ -111,6 +130,25 @@ static bool enabled(int t)
 {
 	switch (t)
 	{
+	case STOP_MODULE:
+	case UNLOAD_MODULE:
+		return server.lifecycle;
+	case LIST_BP:
+	case SET_BP:
+	case CLEAR_BP:
+	case RESUME:
+	case STEP:
+		return server.debug;
+	case VIDEO:
+		return server.video_dir != NULL;
+	case LIST_FILES:
+	case READ_FILE:
+		return server.ms_root != NULL;
+	case WRITE_FILE:
+	case MKDIR:
+	case REMOVE_FILE:
+	case RMDIR:
+		return server.ms_write;
 	case SCREEN:
 		return server.root != NULL;
 	case LAUNCH:
@@ -249,6 +287,31 @@ static Error execute(Call *c, json_t *schema_def)
 	Error e = NULL;
 	switch (c->tool)
 	{
+	case LIST_FILES:
+	case READ_FILE:
+	case WRITE_FILE:
+	case MKDIR:
+	case REMOVE_FILE:
+	case RMDIR:
+		e = files(c);
+		break;
+	case VIDEO:
+		e = input(c);
+		break;
+	case DEVICE_INFO:
+	case MONITOR:
+	case LIST_BP:
+	case SET_BP:
+	case CLEAR_BP:
+	case RESUME:
+	case STEP:
+	case MODULE_INFO:
+	case THREAD_INFO:
+	case EXCEPTION_INFO:
+	case STOP_MODULE:
+	case UNLOAD_MODULE:
+		e = inspect(c);
+		break;
 	case PRESS:
 	case ANALOG:
 	case RELEASE:
@@ -314,6 +377,7 @@ static const char *explain(Error e)
 		{"RELEASE_UNCERTAIN",
 		 "Input may remain active. Close the client and use pspsh joy release."},
 		{"BUILD_UNAVAILABLE", "The configured build is no longer available or allowed."},
+		{"VIDEO_IO", "Could not record RemoteJoy frames in the configured host directory."},
 		{"LAUNCH_PENDING", "The PSP may still start this module."},
 		{"STALE_CURSOR", "This cursor does not belong to the current stream."},
 		{"CAPTURE_IO", "Could not access the private HostFS capture directory or file."},
@@ -338,7 +402,10 @@ static void tool_result(Call *c, json_t *result, Error e)
 		json_object_set_new(error, "code", json_string(e));
 		json_object_set_new(error, "phase", json_string(c->phase));
 		json_object_set_new(error, "outcome", json_string(c->unknown ? "unknown" : "failed"));
-		json_object_set_new(error, "retrySafe", json_boolean(!c->unknown && c->tool <= EXCEPTIONS));
+		json_object_set_new(
+			error, "retrySafe",
+			json_boolean(!c->unknown && (c->tool <= EXCEPTIONS ||
+										 (c->tool >= MODULE_INFO && c->tool <= EXCEPTION_INFO))));
 		json_object_set_new(error, "message", json_string(explain(e)));
 		json_object_set_new(
 			error, "recovery",

@@ -113,6 +113,127 @@ static Error step(Call *c, json_t *v)
 	return ok ? NULL : "CONNECTION_LOST";
 }
 
+#define WIDTH 240
+#define HEIGHT 136
+#define PIXELS (WIDTH * HEIGHT)
+
+static Error receive_bytes(Call *c, unsigned char *p, size_t left)
+{
+	while (left)
+	{
+		if (wait_io(server.joy, POLLIN, c->deadline) <= 0)
+			return "REPLY_TIMEOUT";
+		ssize_t n = recv(server.joy, p, left, 0);
+		if (n < 0 && (errno == EAGAIN || errno == EINTR || errno == EWOULDBLOCK))
+			continue;
+		if (n <= 0)
+			return "CONNECTION_LOST";
+		p += n;
+		left -= n;
+	}
+	return NULL;
+}
+
+static unsigned word(const unsigned char *p)
+{
+	return p[0] | (unsigned)p[1] << 8 | (unsigned)p[2] << 16 | (unsigned)p[3] << 24;
+}
+
+// RemoteJoy converts 8888 to 5650 unless FULLCOLOR is requested. Record
+// the three 16-bit pixel formats as planar BT.601 limited-range YUV444.
+static void convert(unsigned char *dst, const unsigned char *src, unsigned mode)
+{
+	unsigned bits = mode == 2 ? 4 : 5, green = mode == 0 ? 6 : bits;
+	unsigned mask = (1u << bits) - 1, gmask = (1u << green) - 1;
+	for (size_t i = 0; i < PIXELS; i++)
+	{
+		unsigned v = src[2 * i] | (unsigned)src[2 * i + 1] << 8;
+		int r = (v & mask) * 255 / mask;
+		int g = ((v >> bits) & gmask) * 255 / gmask;
+		int b = ((v >> (bits + green)) & mask) * 255 / mask;
+		dst[i] = (66 * r + 129 * g + 25 * b + 128) / 256 + 16;
+		dst[i + PIXELS] = (-38 * r - 74 * g + 112 * b + 32896) / 256;
+		dst[i + 2 * PIXELS] = (112 * r - 94 * g - 18 * b + 32896) / 256;
+	}
+}
+
+static Error video(Call *c)
+{
+	char path[4096];
+	if (snprintf(path, sizeof path, "%s/psplink-XXXXXX", server.video_dir) >= (int)sizeof path)
+		return "VIDEO_IO";
+	int fd = mkstemp(path);
+	if (fd < 0)
+		return "VIDEO_IO";
+	FILE *file = fdopen(fd, "wb");
+	if (!file)
+	{
+		close(fd);
+		unlink(path);
+		return "VIDEO_IO";
+	}
+	int frames = json_integer_value(json_object_get(c->args, "frames"));
+	unsigned char *buf = malloc(5 * PIXELS);
+	Error e = NULL;
+	c->deadline += frames * 100;
+	c->phase = "video";
+	if (!buf || fprintf(file, "YUV4MPEG2 W240 H136 F10:1 Ip A1:1 C444\n") < 0)
+		e = "VIDEO_IO";
+	else if (!packet(TYPE_SCREEN_CMD, SCREEN_CMD_ACTIVE | SCREEN_CMD_HSIZE | SCREEN_CMD_DROPRATE(5),
+					 c->deadline, false))
+		e = "CONNECTION_LOST";
+	int64_t start = now_ms();
+	int count = 0;
+	while (!e && count < frames)
+	{
+		unsigned char header[16];
+		e = receive_bytes(c, header, sizeof header);
+		if (e)
+			break;
+		unsigned mode = word(header + 4), size = word(header + 8);
+		if (word(header) != JOY_MAGIC)
+		{
+			e = "PROTOCOL_ERROR";
+			break;
+		}
+		if (mode == UINT32_MAX && !size)
+			continue;
+		if (mode > 2 || size != 2 * PIXELS)
+		{
+			e = "PROTOCOL_ERROR";
+			break;
+		}
+		e = receive_bytes(c, buf, size);
+		if (e)
+			break;
+		convert(buf + size, buf, mode);
+		if (fputs("FRAME\n", file) < 0 || fwrite(buf + size, 1, 3 * PIXELS, file) != 3 * PIXELS)
+			e = "VIDEO_IO";
+		count++;
+	}
+	free(buf);
+	// A partial frame may remain queued after cancellation. Reopen this
+	// channel on the next request instead of treating pixels as a header.
+	if (!packet(TYPE_SCREEN_CMD, 0, now_ms() + 500, true))
+	{
+		c->unknown = true;
+		e = "CONNECTION_LOST";
+	}
+	disconnect(&server.joy);
+	if (fclose(file))
+		e = "VIDEO_IO";
+	if (e)
+	{
+		unlink(path);
+		return e;
+	}
+	json_object_set_new(c->data, "path", device_string(path));
+	json_object_set_new(c->data, "format", json_string("yuv4mpegpipe"));
+	json_object_set_new(c->data, "frames", json_integer(count));
+	json_object_set_new(c->data, "elapsedMs", json_integer(now_ms() - start));
+	return NULL;
+}
+
 Error input(Call *c)
 {
 	json_t *steps = json_object_get(c->args, "steps"), *v;
@@ -140,6 +261,9 @@ Error input(Call *c)
 		server.joy = connect_channel(ASYNC_USER, c->deadline);
 	if (server.joy < 0)
 		return "BRIDGE_UNREACHABLE";
+
+	if (c->tool == VIDEO)
+		return video(c);
 
 	json_t *data = c->data;
 	if (steps)
