@@ -84,6 +84,7 @@ struct sh_command
 	SHELL_CMD("thinfo", "ti", thinfo_cmd, 1, "Print info about a thread", \
 			"Prints more detailed information about a thread. uid specifies a numeric unique identifier, "\
 			"@name is the name of the thread.", "uid|@name") \
+	SHELL_CMD("thstat", NULL, thstat_cmd, 1, "Print a machine-readable thread snapshot", "", "uid|@name") \
 	SHELL_CMD("thsusp", "ts", thsusp_cmd, 1, "Suspend a thread", \
 			"Suspends a thread (so it stops executing). To resume the thread use the `thresm` command. " \
 		    "uid specifies a numeric unique identifier, @name is the name of the thread.", "uid|@name") \
@@ -141,6 +142,7 @@ struct sh_command
 			"t - Print the module's threads\n" \
 			"c - Print the module's callbacks\n" \
 			, "uid|@name [opts]") \
+	SHELL_CMD("modstat", NULL, modstat_cmd, 1, "Print a machine-readable module snapshot", "", "uid|@name") \
 	SHELL_CMD("modstop","ms", modstop_cmd, 1, "Stop a running module", "", "uid|@name") \
 	SHELL_CMD("modunld","mu", modunld_cmd, 1, "Unload a module (must be stopped)", "", "uid|@name") \
 	SHELL_CMD("modstun","mn", modstun_cmd, 1, "Stop and unload a module", "", "uid|@name") \
@@ -216,6 +218,7 @@ struct sh_command
 	SHELL_CMD("pwd",   NULL, pwd_cmd, 0, "Print the current working directory", "", "") \
  \
 	SHELL_CAT("debugger", "Debug commands") \
+	SHELL_CMD("exstat", NULL, exstat_cmd, 1, "Print a machine-readable exception and call stack snapshot", "", "index") \
 	SHELL_CMD("exprint", "ep", exprint_cmd, 0, "Print the current exception info", "", "[ex]") \
 	SHELL_CMD("exlist",  "exl", exlist_cmd, 0, "List the exception contexts", "", "") \
 	SHELL_CMD("exctx",   "ecx", exctx_cmd, 1, "Set the current exception context", "", "ex") \
@@ -259,6 +262,9 @@ struct sh_command
 	SHELL_CMD("config", NULL, config_cmd, 0, "Print the configuration file settings", "", "") \
 	SHELL_CMD("confset", NULL, confset_cmd, 1, "Set a configuration value", "", "name [value]") \
 	SHELL_CMD("confdel", NULL, confdel_cmd, 1, "Delete a configuration value", "", "name") \
+	SHELL_CMD("msio", NULL, msio_cmd, 1, "Bounded Memory Stick operations", "", "operation:parameters:relative-path") \
+	SHELL_CMD("userop", NULL, userop_cmd, 1, "Control a user module or breakpoint", "", "stop|unload|list:UID, set|clear:UID:OFFSET, resume|step:INDEX") \
+	SHELL_CMD("devstat", NULL, devstat_cmd, 0, "Print model, clocks and battery snapshot", "", "") \
 	SHELL_CMD("power", NULL, power_cmd, 0, "Print power information", "", "") \
 	SHELL_CMD("poweroff", NULL, poweroff_cmd, 0, "Power off the PSP", "", "") \
 	SHELL_CMD("clock", NULL, clock_cmd, 3, "Set the clock frequencies", "", "cpu ram bus") \

@@ -83,6 +83,7 @@ struct PsplinkContext
 extern struct PsplinkContext *g_currex;
 
 void exceptionInit(void);
+struct PsplinkContext *exceptionByIndex(const char *arg);
 void exceptionPrint(struct PsplinkContext *ctx);
 void exceptionFpuPrint(struct PsplinkContext *ctx);
 void exceptionVfpuPrint(struct PsplinkContext *ctx, int mode);
@@ -90,6 +91,7 @@ unsigned int *exceptionGetReg(const char *reg);
 void exceptionResume(struct PsplinkContext *ctx, int cont);
 void exceptionPrintFPURegs(float *pFpu, unsigned int fsr, unsigned int fir);
 void exceptionPrintCPURegs(unsigned int *pRegs);
+void exceptionSnapshot(const struct PsplinkContext *ctx);
 void exceptionList(void);
 void exceptionSetCtx(int ex);
 

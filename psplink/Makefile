@@ -1,7 +1,7 @@
 WERROR ?= $(if $(filter true 1,$(CI)),1,0)
 
 TARGET = psplink
-OBJS = main.o shell.o config.o bitmap.o tty.o decodeaddr.o memoryUID.o kmode.o exception.o exception_asm.o psplinkcnf.o util.o debug.o libs.o apihook.o thctx.o stdio.o usbshell.o modload.o exports.o
+OBJS = main.o shell.o client.o config.o bitmap.o tty.o decodeaddr.o memoryUID.o kmode.o exception.o exception_asm.o psplinkcnf.o util.o debug.o libs.o apihook.o thctx.o stdio.o usbshell.o modload.o exports.o
 
 # Use only kernel libraries
 USE_KERNEL_LIBS = 1

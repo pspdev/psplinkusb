@@ -1125,12 +1125,13 @@ static int modstop_cmd(int argc, char **argv, unsigned int *vRet)
 	if(uid >= 0)
 	{
 		SceUID uid_ret;
-		int status;
+		int status = 0;
 
 		uid_ret = sceKernelStopModule(uid, 0, NULL, &status, NULL);
 		SHELL_PRINT("Module Stop 0x%08X Status 0x%08X\n", uid_ret, status);
 
-		ret = CMD_OK;
+		*vRet = uid_ret;
+		ret = uid_ret < 0 ? CMD_ERROR : CMD_OK;
 	}
 	else
 	{
@@ -1154,7 +1155,8 @@ static int modunld_cmd(int argc, char **argv, unsigned int *vRet)
 		uid_ret = sceKernelUnloadModule(uid);
 		SHELL_PRINT("Module Unload 0x%08X\n", uid_ret);
 
-		ret = CMD_OK;
+		*vRet = uid_ret;
+		ret = uid_ret < 0 ? CMD_ERROR : CMD_OK;
 	}
 	else
 	{
@@ -1174,13 +1176,20 @@ static int modstun_cmd(int argc, char **argv, unsigned int *vRet)
 	if(uid >= 0)
 	{
 		SceUID stop, unld;
-		int status;
+		int status = 0;
 
 		stop = sceKernelStopModule(uid, 0, NULL, &status, NULL);
+		if(stop < 0)
+		{
+			*vRet = stop;
+			SHELL_PRINT("Module Stop 0x%08X Status 0x%08X\n", stop, status);
+			return CMD_ERROR;
+		}
 		unld = sceKernelUnloadModule(uid);
 		SHELL_PRINT("Module Stop/Unload 0x%08X/0x%08X Status 0x%08X\n", stop, unld, status);
 
-		ret = CMD_OK;
+		*vRet = unld;
+		ret = unld < 0 ? CMD_ERROR : CMD_OK;
 	}
 	else
 	{
@@ -3485,9 +3494,70 @@ static int modaddr_cmd(int argc, char **argv, unsigned int *vRet)
 	return CMD_OK;
 }
 
+/* Fixed-width snapshots for shell clients. Encode names so whitespace and
+ * shell framing bytes in a module/thread name cannot create records. */
+static void print_stat_name(const char *name, unsigned size)
+{
+	static const char hex[] = "0123456789ABCDEF";
+	char buf[65];
+	unsigned n = 0;
+	while(n < size && n < 32 && name[n])
+	{
+		unsigned ch = (unsigned char) name[n];
+		buf[2*n] = hex[ch >> 4];
+		buf[2*n+1] = hex[ch & 15];
+		n++;
+	}
+	buf[2*n] = 0;
+	SHELL_PRINT("NAME %s\n", n ? buf : "-");
+}
+
+static int modstat_cmd(int argc, char **argv, unsigned int *vRet)
+{
+	SceKernelModuleInfo m;
+	SceUID uid = get_module_uid(argv[0]);
+	if(uid < 0 || !psplinkReferModule(uid, &m))
+		return CMD_ERROR;
+
+	SHELL_PRINT("MOD1 %08X %08X %08X %08X %08X %08X %08X %08X\n",
+		uid, m.attribute, m.entry_addr, m.gp_value, m.text_addr, m.text_size, m.data_size, m.bss_size);
+	print_stat_name(m.name, sizeof(m.name));
+	return CMD_OK;
+}
+
+static int thstat_cmd(int argc, char **argv, unsigned int *vRet)
+{
+	SceKernelThreadInfo t = { .size = sizeof(t) };
+	SceUID uid = get_thread_uid(argv[0], (ReferFunc) pspSdkReferThreadStatusByName);
+	if(uid < 0 || sceKernelReferThreadStatus(uid, &t) < 0)
+		return CMD_ERROR;
+
+	SHELL_PRINT("THR1 %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X\n",
+		uid, t.attr, t.status, (unsigned)t.entry, (unsigned)t.stack, t.stackSize,
+		t.initPriority, t.currentPriority, t.waitType, t.waitId, t.runClocks.hi, t.runClocks.low);
+	print_stat_name(t.name, sizeof(t.name));
+	return CMD_OK;
+}
+
+static int exstat_cmd(int argc, char **argv, unsigned int *vRet)
+{
+	struct PsplinkContext *ctx = exceptionByIndex(argv[0]);
+	if(!ctx)
+		return CMD_ERROR;
+	exceptionSnapshot(ctx);
+	return CMD_OK;
+}
+
 static int exprint_cmd(int argc, char **argv, unsigned int *vRet)
 {
-	exceptionPrint(NULL);
+	struct PsplinkContext *ctx = g_currex;
+	if(argc)
+	{
+		ctx = exceptionByIndex(argv[0]);
+		if(!ctx)
+			return CMD_ERROR;
+	}
+	exceptionPrint(ctx);
 
 	return CMD_OK;
 }
@@ -3806,25 +3876,35 @@ static int confdel_cmd(int argc, char **argv, unsigned int *vRet)
 
 static int power_cmd(int argc, char **argv, unsigned int *vRet)
 {
-	int batteryLifeTime = 0;
-	char fbuf[128];
+	int battery = scePowerIsBatteryExist();
+	SHELL_PRINT("External Power: %s\n", scePowerIsPowerOnline() ? "yes" : "no");
+	SHELL_PRINT("%-14s: %s\n", "Battery", battery > 0 ? "present" : "absent");
 
-	SHELL_PRINT("External Power: %s\n", scePowerIsPowerOnline()? "yes" : "no ");
-	SHELL_PRINT("%-14s: %s\n", "Battery", scePowerIsBatteryExist()? "present" : "absent ");
-
-	if (scePowerIsBatteryExist()) {
-		float batvolt;
-	    SHELL_PRINT("%-14s: %s\n", "Low Charge", scePowerIsLowBattery()? "yes" : "no ");
-	    SHELL_PRINT("%-14s: %s\n", "Charging", scePowerIsBatteryCharging()? "yes" : "no ");
-	    batteryLifeTime = scePowerGetBatteryLifeTime();
-		batvolt = (float) scePowerGetBatteryVolt() / 1000.0;
-	    SHELL_PRINT("%-14s: %d%% (%02dh%02dm)     \n", "Charge",
-		   scePowerGetBatteryLifePercent(), batteryLifeTime/60, batteryLifeTime-(batteryLifeTime/60*60));
-		f_cvt(&batvolt, fbuf, sizeof(fbuf), 3, MODE_GENERIC);
-	    SHELL_PRINT("%-14s: %sV\n", "Volts", fbuf);
-	    SHELL_PRINT("%-14s: %d deg C\n", "Battery Temp", scePowerGetBatteryTemp());
-	} else
-	    SHELL_PRINT("Battery stats unavailable\n");
+	if(battery > 0)
+	{
+		int minutes = scePowerGetBatteryLifeTime();
+		int percent = scePowerGetBatteryLifePercent();
+		int temp = shellBatteryTemperature();
+		int mv = scePowerGetBatteryVolt();
+		SHELL_PRINT("%-14s: %s\n", "Low Charge", scePowerIsLowBattery() ? "yes" : "no");
+		SHELL_PRINT("%-14s: %s\n", "Charging", scePowerIsBatteryCharging() ? "yes" : "no");
+		if(percent < 0)
+			SHELL_PRINT("%-14s: unavailable\n", "Charge");
+		else if(minutes < 0)
+			SHELL_PRINT("%-14s: %d%%\n", "Charge", percent);
+		else
+			SHELL_PRINT("%-14s: %d%% (%02dh%02dm)\n", "Charge", percent, minutes/60, minutes%60);
+		if(mv < 0)
+			SHELL_PRINT("%-14s: unavailable\n", "Volts");
+		else
+			SHELL_PRINT("%-14s: %d.%03dV\n", "Volts", mv/1000, mv%1000);
+		if(temp < 0)
+			SHELL_PRINT("%-14s: unavailable\n", "Battery Temp");
+		else
+			SHELL_PRINT("%-14s: %d deg C\n", "Battery Temp", temp);
+	}
+	else
+		SHELL_PRINT("Battery stats unavailable\n");
 
 	SHELL_PRINT("%-14s: %d MHz\n", "CPU Speed", scePowerGetCpuClockFrequency());
 	SHELL_PRINT("%-14s: %d MHz\n", "Bus Speed", scePowerGetBusClockFrequency());
@@ -4395,9 +4475,19 @@ int shellExecute(int argc, char **argv, unsigned int *vRet)
 
 /* Take the baseline after PSPLink initialization, before modload.ini. */
 static SceUID startup_modules[IDLE_MODULE_LIMIT];
-static int startup_count;
+static int startup_count, idle_enabled;
 static SceUID idle_lock = -1;
 static int home_armed;
+
+int shellStartupModule(int uid)
+{
+	if(startup_count <= 0)
+		return 1;
+	for(int i = 0; i < startup_count; i++)
+		if(startup_modules[i] == uid)
+			return 1;
+	return 0;
+}
 
 static int module_snapshot(SceUID *ids)
 {
@@ -4408,9 +4498,10 @@ static int module_snapshot(SceUID *ids)
 	return count;
 }
 
-void shellInitIdleExit(void)
+void shellInitModules(int idle_exit)
 {
 	startup_count = module_snapshot(startup_modules);
+	idle_enabled = idle_exit;
 }
 
 /* The shell may be blocked in usbWaitForConnect even with no cable attached. */
@@ -4441,7 +4532,7 @@ static int idle_exit_thread(SceSize args, void *argp)
 
 static void start_idle_exit(void)
 {
-	if(startup_count <= 0)
+	if(!idle_enabled || startup_count <= 0)
 		return;
 	idle_lock = sceKernelCreateSema("PspLinkIdle", 0, 1, 1, NULL);
 	if(idle_lock < 0)

@@ -166,7 +166,7 @@ int debugWaitDebugEvent(DebugEventHandler *handler, struct PsplinkContext **ctx,
 #define BCXTL_OPCODE	0x103
 
 /* Generic step command , if skip then will try to skip over jals */
-static void step_generic(struct PsplinkContext *ctx, int skip)
+static int step_generic(struct PsplinkContext *ctx, int skip, const SceKernelModuleInfo *user)
 {
 	unsigned int opcode;
 	unsigned int epc;
@@ -273,6 +273,17 @@ static void step_generic(struct PsplinkContext *ctx, int skip)
 						 break;
 	};
 
+	/* A client step must not plant a trap at an unchecked jump target
+	 * (for example a corrupted RA), or outside this user module. */
+	if(user)
+	{
+		unsigned base = user->text_addr;
+		unsigned last = base + user->text_size - 4;
+		if((targetpc & 3) || targetpc < base || targetpc > last || targetpc == epc ||
+			(cond && epc + 8 > last))
+			return 0;
+	}
+
 	if(link && skip)
 	{
 		debugSetBP(epc+8, DEBUG_BP_ONESHOT | DEBUG_BP_STEP, ctx->thid);
@@ -283,10 +294,17 @@ static void step_generic(struct PsplinkContext *ctx, int skip)
 		struct Breakpoint *bp2;
 
 		bp1 = debugSetBP(targetpc, DEBUG_BP_ONESHOT | DEBUG_BP_STEP, ctx->thid);
+		if(user && !bp1)
+			return 0;
 			
 		if((cond) && (targetpc != (epc + 8)))
 		{
 			bp2 = debugSetBP(epc+8, DEBUG_BP_ONESHOT | DEBUG_BP_STEP, ctx->thid);
+			if(user && !bp2)
+			{
+				debugDeleteBP(targetpc);
+				return 0;
+			}
 			if(bp1)
 			{
 				bp1->step = bp2;
@@ -299,13 +317,19 @@ static void step_generic(struct PsplinkContext *ctx, int skip)
 	}
 	else
 	{
-		debugSetBP(targetpc, DEBUG_BP_ONESHOT | DEBUG_BP_STEP, ctx->thid);
+		return debugSetBP(targetpc, DEBUG_BP_ONESHOT | DEBUG_BP_STEP, ctx->thid) != NULL;
 	}
+	return 1;
+}
+
+int debugUserStep(struct PsplinkContext *ctx, const SceKernelModuleInfo *module)
+{
+	return step_generic(ctx, 0, module);
 }
 
 void debugStep(struct PsplinkContext *ctx, int skip)
 {
-	step_generic(ctx, skip);
+	step_generic(ctx, skip, NULL);
 	sceKernelDcacheWritebackInvalidateAll();
 	sceKernelIcacheInvalidateAll();
 }
