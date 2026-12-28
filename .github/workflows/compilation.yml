@@ -42,8 +42,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - id: pspctrl
-        uses: ./.github/actions/checkout-pspctrl
+      - id: pspsdk-headers
+        uses: ./.github/actions/pspsdk-headers-checkout
 
       - name: Set up Cygwin
         uses: egor-tensin/setup-cygwin@v4
@@ -52,7 +52,7 @@ jobs:
 
       - name: Compile project
         run: |
-          make -j $(getconf _NPROCESSORS_ONLN) -C pspsh PSPSDK_CTRL_DIR=../${{ steps.pspctrl.outputs.ctrl-dir }}
+          make -j $(getconf _NPROCESSORS_ONLN) -C pspsh PSPSDK_CTRL_DIR=../${{ steps.pspsdk-headers.outputs.ctrl-dir }}
           make -j $(getconf _NPROCESSORS_ONLN) -C usbhostfs_pc
           mkdir build
           cp usbhostfs_pc\usbhostfs_pc.exe build

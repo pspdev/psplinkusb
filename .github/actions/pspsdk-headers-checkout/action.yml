@@ -1,5 +1,5 @@
-name: Check out PSPSDK controller header
-description: Fetch the pinned pspctrl.h for native host builds
+name: Check out PSPSDK headers
+description: Fetch pinned PSPSDK headers for native host builds
 outputs:
   ctrl-dir:
     description: Controller include directory relative to the repository root
