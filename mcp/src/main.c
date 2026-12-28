@@ -207,6 +207,8 @@ void disconnect(int *fd)
 	if (*fd >= 0)
 		close(*fd);
 	*fd = -1;
+	if (fd == &server.shell)
+		json_object_clear(server.tracked);
 }
 
 void close_device(void)
@@ -222,9 +224,37 @@ void close_device(void)
 
 static bool options(int argc, char **argv)
 {
-	const char *keys[] = {
-		"--stdio",		"--enable-input",		"--enable-logs", "--allow-reset",	 "--base-port",
-		"--timeout-ms", "--capture-timeout-ms", "--host-root",	 "--launch-manifest"};
+	enum Option
+	{
+		STDIO,
+		INPUT,
+		LOGGING,
+		ALLOW_RESET,
+		PORT,
+		TIMEOUT,
+		CAPTURE_TIMEOUT,
+		HOST_ROOT,
+		MANIFEST,
+		MODULE_CONTROL,
+		DEBUGGING,
+		MS_ROOT,
+		MS_WRITE,
+		VIDEO_DIR
+	};
+	const char *keys[] = {[STDIO] = "--stdio",
+						  [INPUT] = "--enable-input",
+						  [LOGGING] = "--enable-logs",
+						  [ALLOW_RESET] = "--allow-reset",
+						  [PORT] = "--base-port",
+						  [TIMEOUT] = "--timeout-ms",
+						  [CAPTURE_TIMEOUT] = "--capture-timeout-ms",
+						  [HOST_ROOT] = "--host-root",
+						  [MANIFEST] = "--launch-manifest",
+						  [MODULE_CONTROL] = "--allow-module-control",
+						  [DEBUGGING] = "--allow-debug",
+						  [MS_ROOT] = "--ms-root",
+						  [MS_WRITE] = "--allow-ms-write",
+						  [VIDEO_DIR] = "--video-dir"};
 	unsigned seen = 0;
 	const char *manifest = NULL;
 	for (int i = 1; i < argc; i++)
@@ -235,49 +265,68 @@ static bool options(int argc, char **argv)
 		if (k == countof(keys) || (seen & (1u << k)))
 			return false;
 		seen |= 1u << k;
-		if (k == 0)
-			continue;
-		if (k == 1)
+		switch (k)
 		{
+		case STDIO:
+			continue;
+		case INPUT:
 			if (!WITH_JOY)
 				return false;
 			server.input = true;
 			continue;
-		}
-		if (k == 2)
-		{
+		case LOGGING:
 			server.logs = true;
 			continue;
-		}
-		if (k == 3)
-		{
+		case ALLOW_RESET:
 			server.reset = true;
+			continue;
+		case MODULE_CONTROL:
+			server.lifecycle = true;
+			continue;
+		case DEBUGGING:
+			server.debug = true;
+			continue;
+		case MS_WRITE:
+			server.ms_write = true;
 			continue;
 		}
 		if (++i == argc)
 			return false;
 		char *s = argv[i];
-		if (k == 7)
+		if (k == MS_ROOT)
+		{
+			if (strncmp(s, "ms0:/", 5) || !valid_relative(s + 5) || strlen(s + 5) > 120)
+				return false;
+			server.ms_root = s + 5;
+		}
+		else if (k == VIDEO_DIR)
+		{
+			struct stat st;
+			if (!WITH_JOY || s[0] != '/' || lstat(s, &st) || !S_ISDIR(st.st_mode))
+				return false;
+			server.video_dir = s;
+		}
+		else if (k == HOST_ROOT)
 		{
 			struct stat st;
 			if (*s != '/' || !(server.root = realpath(s, NULL)) || !strcmp(server.root, "/") ||
 				stat(server.root, &st) || !S_ISDIR(st.st_mode))
 				return false;
 		}
-		else if (k == 8)
+		else if (k == MANIFEST)
 			manifest = s;
 		else
 		{
 			if (!*s || strspn(s, "0123456789") != strlen(s))
 				return false;
 			long n = strtol(s, NULL, 10);
-			if (k == 4)
+			if (k == PORT)
 			{
 				if (n < 1 || n > 65528)
 					return false;
 				server.port = n;
 			}
-			else if (k == 5)
+			else if (k == TIMEOUT)
 			{
 				if (n < 100 || n > 60000)
 					return false;
@@ -291,7 +340,10 @@ static bool options(int argc, char **argv)
 			}
 		}
 	}
-	return !manifest || (server.root && load_manifest(manifest));
+	if (server.ms_write && !server.ms_root)
+		return false;
+	server.tracked = json_object();
+	return server.tracked && (!manifest || (server.root && load_manifest(manifest)));
 }
 
 int main(int argc, char **argv)
@@ -305,7 +357,9 @@ int main(int argc, char **argv)
 	{
 		puts("psplink-mcp [--stdio] [--base-port N] [--timeout-ms N] [--capture-timeout-ms N]\n "
 			 "[--host-root DIR] [--enable-input] [--enable-logs] [--launch-manifest FILE] "
-			 "[--allow-reset]\nUse a dedicated user-started usbhostfs_pc. Connections replace "
+			 "[--allow-module-control] [--allow-debug] [--ms-root ms0:/DIR] [--allow-ms-write] "
+			 "[--video-dir DIR] [--allow-reset]\nUse a dedicated user-started usbhostfs_pc. "
+			 "Connections replace "
 			 "existing clients.");
 		return 0;
 	}
@@ -329,6 +383,7 @@ int main(int argc, char **argv)
 	while (!stopping)
 		wait_io(-1, 0, now_ms() + 250);
 	close_device();
+	json_decref(server.tracked);
 	json_decref(server.schema);
 	json_decref(server.manifest);
 	free(server.root);

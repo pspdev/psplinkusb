@@ -50,6 +50,49 @@ static bool approved(const char *path)
 	return ok;
 }
 
+// Optional operator-supplied psp-nm -n -S --defined-only output. Load once
+// at startup so exception handling never runs a subprocess or opens a path.
+static bool load_symbols(json_t *build, const char *path)
+{
+	if (!path || *path != '/')
+		return false;
+	int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+	if (fd < 0)
+		return false;
+	struct stat st;
+	if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size > 1024 * 1024 ||
+		st.st_uid != geteuid() || (st.st_mode & 0022))
+	{
+		close(fd);
+		return false;
+	}
+	FILE *file = fdopen(fd, "r");
+	if (!file)
+	{
+		close(fd);
+		return false;
+	}
+	json_t *entries = json_array();
+	char line[1024], type, name[256];
+	unsigned start, size;
+	while (fgets(line, sizeof line, file))
+	{
+		if (sscanf(line, "%8x %8x %c %255s", &start, &size, &type, name) != 4 ||
+			(type != 'T' && type != 't') || !size)
+			continue;
+		if (json_array_size(entries) >= 16384 ||
+			json_array_append_new(entries,
+								  json_pack("[IIs]", (json_int_t)start, (json_int_t)size, name)))
+			break;
+	}
+	bool ok = feof(file) && !ferror(file) && json_array_size(entries);
+	fclose(file);
+	if (ok)
+		ok = !json_object_set(build, "symbols", entries);
+	json_decref(entries);
+	return ok;
+}
+
 bool load_manifest(const char *path)
 {
 	if (path[0] != '/')
@@ -78,7 +121,9 @@ bool load_manifest(const char *path)
 	json_array_foreach (builds, i, b)
 	{
 		const char *id = json_string_value(json_object_get(b, "id"));
-		if (json_object_size(b) != 2 || !identifier(id) ||
+		json_t *symbols = json_object_get(b, "symbols");
+		if (json_object_size(b) != (symbols ? 3u : 2u) || !identifier(id) ||
+			(symbols && !load_symbols(b, json_string_value(symbols))) ||
 			!approved(json_string_value(json_object_get(b, "path"))))
 			return false;
 		for (size_t j = 0; j < i; j++)
@@ -120,6 +165,7 @@ static Error launch(Call *c, const char *path)
 		char uid[11];
 		snprintf(uid, sizeof uid, "0x%08X", ret);
 		json_object_set_new(c->data, "uid", json_string(uid));
+		track_launch(c, uid);
 		json_object_set_new(c->data, "id",
 							json_string(json_string_value(json_object_get(c->args, "id"))));
 	}

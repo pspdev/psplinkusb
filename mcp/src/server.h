@@ -38,6 +38,25 @@ enum Tool
 	LOGS,
 	WAIT_OUTPUT,
 	SEQUENCE,
+	MODULE_INFO,
+	THREAD_INFO,
+	EXCEPTION_INFO,
+	STOP_MODULE,
+	UNLOAD_MODULE,
+	DEVICE_INFO,
+	MONITOR,
+	LIST_FILES,
+	READ_FILE,
+	WRITE_FILE,
+	MKDIR,
+	REMOVE_FILE,
+	RMDIR,
+	VIDEO,
+	LIST_BP,
+	SET_BP,
+	CLEAR_BP,
+	RESUME,
+	STEP,
 	TOOL_COUNT
 };
 
@@ -52,7 +71,9 @@ typedef struct
 typedef struct
 {
 	int port, timeout, capture;
-	bool input, logs, reset;
+	bool input, logs, reset, lifecycle, debug, ms_write;
+	const char *ms_root, *video_dir;
+	json_t *tracked;
 	char *root;
 	json_t *manifest, *schema;
 	int shell, joy;
@@ -94,6 +115,10 @@ unsigned random_word(void);
 Error shell(Call *c, const char *command, const char *arg, char **reply, uint32_t *ret);
 Error sync_shell(Call *c);
 Error diagnostic(Call *c, enum Tool tool, json_t *result, bool *has_joy);
+bool valid_relative(const char *path);
+Error files(Call *c);
+Error inspect(Call *c);
+void track_launch(Call *c, const char *uid);
 Error input(Call *c);
 Error hostfs(Call *c);
 Error logs(Call *c);
